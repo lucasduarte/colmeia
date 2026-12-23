@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Colmeia",
+  "version": "0.1.0",
+  "identifier": "br.com.colmeia.app",
+  "build": {
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "../ui" },
+    "devUrl": "http://127.0.0.1:5183",
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../ui" },
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      { "title": "Colmeia", "width": 1240, "height": 800, "minWidth": 940, "minHeight": 600, "dragDropEnabled": false, "browserAcceleratorKeys": false }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "languages": ["English", "PortugueseBR", "SpanishInternational", "French", "German", "Russian", "SimpChinese"],
+        "displayLanguageSelector": true,
+        "customLanguageFiles": {
+          "English": "./instalador/ingles.nsh",
+          "PortugueseBR": "./instalador/portugues.nsh",
+          "SpanishInternational": "./instalador/espanhol.nsh",
+          "French": "./instalador/frances.nsh",
+          "German": "./instalador/alemao.nsh",
+          "Russian": "./instalador/russo.nsh",
+          "SimpChinese": "./instalador/chines.nsh"
+        },
+        "installerHooks": "./instalador.nsh", "installerIcon": "icons/icon.ico", "sidebarImage": "icons/instalador-lateral.bmp", "headerImage": "icons/instalador-topo.bmp"
+      }
+    }
+  }
+}

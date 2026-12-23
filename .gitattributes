@@ -1,0 +1,6 @@
+# Os mesmos bytes em qualquer computador: os testes comparam alguns arquivos.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.bmp binary
+*.icns binary

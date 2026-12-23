@@ -1,0 +1,44 @@
+[package]
+name = "colmeia-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aes-gcm = "0.11.1"
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+axum = "0.8.9"
+base64 = "0.23.1"
+boringtun = { version = "0.7.1", default-features = false }
+calamine = { version = "0.40.0", features = ["chrono"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+colmeia-textos = { path = "../textos" }
+csv = "1.4.0"
+encoding_rs = "0.8.44"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+hmac = "0.13.0"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "socks", "rustls"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
+rust_xlsxwriter = "0.107.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-cubic", "socket-dns", "assembler-max-segment-count-32", "dns-max-result-count-4", "dns-max-server-count-4"] }
+socket2 = "0.6.7"
+tar = "0.4.47"
+tokio = { version = "1.55.0", features = ["full"] }
+tokio-tungstenite = "0.30.0"
+tracing = "0.1.45"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4"] }
+walkdir = "3.1.1"
+windows = { version = "0.101.0", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_HiDpi", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+zstd = { version = "0.14.5", features = ["zstdmt"] }
+
+
+[dev-dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp"] }

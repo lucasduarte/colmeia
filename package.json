@@ -1,0 +1,14 @@
+{
+  "name": "colmeia",
+  "private": true,
+  "workspaces": ["ui"],
+  "engines": { "node": "^20.19.0 || >=22.12.0" },
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

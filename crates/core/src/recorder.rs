@@ -1,0 +1,470 @@
+//! Gravador: a pessoa usa a janela normalmente e o app escreve os passos do roteiro.
+
+use crate::{
+    app::App,
+    model::*,
+    reach::{pick, FIND},
+    session::{PageEvent, Session, RECORD_BINDING},
+    sync::Typed, ensure, lang, t, vars,
+};
+use anyhow::{Context, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use tokio::sync::broadcast;
+
+const WORLD: &str = "colmeia-gravador";
+const MAX_STEPS: usize = 1000;
+
+pub struct Recorder {
+    session: Arc<Session>,
+    task: tokio::task::JoinHandle<()>,
+    scripts: Scripts,
+    draft: Arc<Mutex<Draft>>,
+}
+
+/// O que foi instalado em cada sessão, para ser retirado no fim.
+type Scripts = Arc<Mutex<Vec<(String, Value)>>>;
+
+#[derive(Default)]
+struct Draft {
+    steps: Vec<Step>,
+    /// O que não pôde ser gravado.
+    notes: Vec<String>,
+    /// Abas por onde a pessoa passou; a atual é a última. Os roteiros seguem a mesma ordem.
+    trail: Vec<Tab>,
+    username: String,
+    password: String,
+    /// Quando o último passo que pode abrir uma aba entrou na gravação.
+    acted: Option<Instant>,
+    /// A aba aberta por último sem que se soubesse o endereço.
+    blank: Option<String>,
+    /// Quando a última aba fechou e quantos passos havia antes da primeira da fila: podem ser todas de uma janela fechando.
+    closing: Option<(Instant, usize)>,
+}
+
+struct Tab {
+    target: String,
+    by_page: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recording {
+    pub profile_id: String,
+    pub steps: Vec<Step>,
+    pub notes: Vec<String>,
+    /// A janela ainda está aberta.
+    pub live: bool,
+}
+
+impl Recorder {
+    pub async fn start(session: Arc<Session>, account: Account, app: broadcast::Sender<AppEvent>) -> Result<Self> {
+        let events = session.events.subscribe();
+        let scripts = Scripts::default();
+        for sid in session.input_sessions() {
+            let done = watch(&session, &sid, &scripts).await;
+            // Um quadro pode fechar nesse meio-tempo; a página, não.
+            if session.pages().iter().any(|p| p.session_id == sid) {
+                done.context(t!("não foi possível acompanhar a janela"))?;
+            }
+        }
+        let page = session.active_page().await?;
+        let mut draft = Draft { username: account.username, password: account.password, trail: vec![Tab { target: page.target_id, by_page: false }], ..Default::default() };
+        if page.url.starts_with("http") {
+            draft.add(Action::Goto { url: literal_url(&page.url) });
+        }
+        let draft = Arc::new(Mutex::new(draft));
+        let task = tokio::spawn(follow(session.clone(), draft.clone(), scripts.clone(), events, app));
+        Ok(Self { session, task, scripts, draft })
+    }
+
+    pub fn status(&self) -> Recording {
+        let d = self.draft.lock().unwrap();
+        Recording { profile_id: self.session.profile_id.clone(), steps: d.steps.clone(), notes: d.notes.clone(), live: !self.session.cdp.is_closed() }
+    }
+
+    pub fn remove(&self, index: usize) {
+        let mut d = self.draft.lock().unwrap();
+        if index < d.steps.len() {
+            d.steps.remove(index);
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.task.abort();
+        for (sid, id) in &*self.scripts.lock().unwrap() {
+            let _ = self.session.cdp.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": id}), Some(sid));
+        }
+        for sid in self.session.input_sessions() {
+            let _ = self.session.cdp.send("Runtime.removeBinding", json!({"name": RECORD_BINDING}), Some(&sid));
+            let _ = self.session.cdp.send("Runtime.disable", json!({}), Some(&sid));
+        }
+    }
+}
+
+async fn watch(s: &Session, sid: &str, scripts: &Scripts) -> Result<()> {
+    let source = format!("({})({FIND}, {})", include_str!("record.js"), pick());
+    s.cdp.call("Runtime.enable", json!({}), Some(sid)).await?;
+    s.cdp.call("Runtime.addBinding", json!({"name": RECORD_BINDING, "executionContextName": WORLD}), Some(sid)).await?;
+    let r = s.cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": source, "worldName": WORLD, "runImmediately": true}), Some(sid)).await?;
+    scripts.lock().unwrap().push((sid.into(), r["identifier"].clone()));
+    Ok(())
+}
+
+async fn follow(s: Arc<Session>, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut events: broadcast::Receiver<PageEvent>, app: broadcast::Sender<AppEvent>) {
+    // Um clique pode fechar o próprio quadro antes de dar tempo de descrevê-lo de novo.
+    let mut frames: HashMap<(String, Vec<u64>), String> = HashMap::new();
+    let mut typed = Typed::default();
+    loop {
+        let next = tokio::select! {
+            biased;
+            e = events.recv() => e,
+            () = s.gone() => {
+                let mut d = draft.lock().unwrap();
+                if let Some((_, before)) = d.closing.filter(|(at, _)| at.elapsed() < Duration::from_secs(10)) {
+                    d.steps.truncate(before);
+                }
+                drop(d);
+                let _ = app.send(AppEvent { kind: "recording".into(), payload: json!({}) });
+                return;
+            }
+        };
+        let ev = match next {
+            Ok(e) => e,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => return,
+        };
+        let number = |target: &str| s.pages().iter().position(|p| p.target_id == target).map(|i| i + 1);
+        match ev {
+            PageEvent::Record { session, payload } => {
+                let Some((_, page)) = s.page_of(&session) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&payload) else { continue };
+                let path: Vec<u64> = v["f"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                let mut lost = false;
+                if !path.is_empty() {
+                    let key = (page.session_id.clone(), path);
+                    if let Ok(name) = s.name_frame(&key.0, &key.1).await {
+                        frames.insert(key.clone(), name);
+                    }
+                    match frames.get(&key) {
+                        Some(name) => v["s"] = json!(format!("{name}{}", v["s"].as_str().unwrap_or(""))),
+                        None => lost = true,
+                    }
+                }
+                let mut d = draft.lock().unwrap();
+                d.at(&page.target_id, number(&page.target_id));
+                if lost {
+                    d.note(t!("alguns cliques foram num quadro que não pôde ser identificado e ficaram de fora"));
+                } else {
+                    d.event(&v);
+                }
+            }
+            PageEvent::Frame { session } => {
+                let _ = watch(&s, &session, &scripts).await;
+                continue;
+            }
+            PageEvent::Url { target } => {
+                let Some(page) = s.pages().into_iter().find(|p| p.target_id == target) else { continue };
+                let new = typed.new_url(&s, &page).await;
+                let mut d = draft.lock().unwrap();
+                if let Some(url) = new {
+                    d.at(&target, number(&target));
+                    d.go(url);
+                } else if d.blank.as_ref() == Some(&target) && page.url.starts_with("http") {
+                    d.fill(&page.url);
+                }
+            }
+            PageEvent::Created { target, by_page, .. } => {
+                if let Some(p) = s.pages().iter().find(|p| p.target_id == target) {
+                    let _ = watch(&s, &p.session_id, &scripts).await;
+                }
+                // A que a página abriu sem nenhum passo gravado por trás, como num clique do botão do meio, precisa de um passo próprio.
+                let by_page = by_page && draft.lock().unwrap().acted.is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+                let url = if by_page { String::new() } else { landed(&s, &target).await };
+                let mut d = draft.lock().unwrap();
+                d.closing = None;
+                if !by_page {
+                    d.blank = url.is_empty().then(|| target.clone());
+                    d.add(Action::OpenTab { url: literal_url(&url) });
+                }
+                d.trail.push(Tab { target, by_page });
+            }
+            PageEvent::Closed { target: gone, left, .. } => {
+                let empty = left == 0 || s.pages().is_empty();
+                let mut d = draft.lock().unwrap();
+                let before = d.closing.filter(|(at, _)| at.elapsed() < Duration::from_secs(1)).map_or(d.steps.len(), |(_, n)| n);
+                d.closing = Some((Instant::now(), before));
+                // Fechar a janela derruba as abas uma a uma, e nenhuma delas foi fechada pela pessoa.
+                if empty {
+                    d.steps.truncate(before);
+                    drop(d);
+                    let _ = app.send(AppEvent { kind: "recording".into(), payload: json!({}) });
+                    continue;
+                }
+                // Só a deste aviso: outra que também já fechou tem o próprio, e o passo dela.
+                let current = d.trail.last().filter(|t| t.target == gone).map(|t| t.by_page);
+                d.trail.retain(|t| t.target != gone);
+                match current {
+                    Some(by_page) => {
+                        let back = d.trail.last().and_then(|t| number(&t.target));
+                        // Uma aba aberta pelo site costuma se fechar sozinha; mandar fechar de novo erraria a aba.
+                        match back {
+                            Some(n) if by_page => d.add(Action::SwitchTab { target: n.to_string() }),
+                            _ => d.add(Action::CloseTab),
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        }
+        let _ = app.send(AppEvent { kind: "recording".into(), payload: json!({}) });
+    }
+}
+
+/// Onde parou uma aba que nenhum passo gravado explica. A de Ctrl+T já nasce na página inicial.
+async fn landed(s: &Session, target: &str) -> String {
+    for _ in 0..60 {
+        match s.pages().into_iter().find(|p| p.target_id == target) {
+            Some(p) if p.url.starts_with("http") => return p.url,
+            Some(p) if p.url.is_empty() || p.url == "about:blank" => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => break,
+        }
+    }
+    // Um site lento ainda não respondeu, mas o endereço já é conhecido.
+    let _ = s.refresh_pages().await;
+    let page = s.pages().into_iter().find(|p| p.target_id == target);
+    page.and_then(|p| [Some(p.url), p.wanted].into_iter().flatten().find(|u| u.starts_with("http"))).unwrap_or_default()
+}
+
+impl Draft {
+    fn add(&mut self, a: Action) {
+        if self.steps.len() < MAX_STEPS {
+            self.steps.push(a.into());
+        } else {
+            self.note(t!("a gravação chegou ao limite de passos"));
+        }
+    }
+
+    fn note(&mut self, text: String) {
+        if !self.notes.contains(&text) {
+            self.notes.push(text);
+        }
+    }
+
+    /// A ação veio de outra aba: a pessoa trocou.
+    fn at(&mut self, target: &str, number: Option<usize>) {
+        if self.trail.last().is_some_and(|t| t.target == target) {
+            return;
+        }
+        let by_page = self.trail.iter().find(|t| t.target == target).is_some_and(|t| t.by_page);
+        self.trail.retain(|t| t.target != target);
+        self.trail.push(Tab { target: target.into(), by_page });
+        if let Some(n) = number {
+            self.add(Action::SwitchTab { target: n.to_string() });
+        }
+    }
+
+    /// A aba que tinha sido gravada em branco chegou a um endereço.
+    fn fill(&mut self, url: &str) {
+        self.blank = None;
+        let empty = self.steps.iter_mut().rev().find_map(|s| match &mut s.action {
+            Action::OpenTab { url } if url.is_empty() => Some(url),
+            _ => None,
+        });
+        if let Some(at) = empty {
+            *at = literal_url(url);
+        }
+    }
+
+    fn go(&mut self, url: String) {
+        let url = literal_url(&url);
+        (self.blank, self.closing) = (None, None);
+        match self.steps.last_mut().map(|s| &mut s.action) {
+            Some(Action::OpenTab { url: at }) if at.is_empty() || *at == url => *at = url,
+            // O endereço completado pelo navegador chega em mais de um aviso.
+            Some(Action::Goto { url: same }) if *same == url => {}
+            _ => self.add(Action::Goto { url }),
+        }
+    }
+
+    fn event(&mut self, v: &Value) {
+        let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let selector = text("s");
+        if selector.contains("{{") {
+            // Ao executar, o nome que a página se deu viraria a senha do perfil, e ela a leria.
+            return self.note(t!("um elemento com chaves duplas no nome, como uma variável, não pôde ser gravado"));
+        }
+        let kind = v["t"].as_str().unwrap_or("");
+        self.closing = None;
+        if kind != "scroll" {
+            self.acted = Some(Instant::now());
+        }
+        match kind {
+            "click" => self.add(Action::Click { selector }),
+            "select" => {
+                let value = match v["hidden"].as_str() {
+                    Some(name) => self.hide(name),
+                    None => literal(&text("v")),
+                };
+                self.add(Action::Select { selector, value });
+            }
+            "press" => self.add(Action::Press { key: text("k") }),
+            "scroll" => {
+                let (y, screen) = (v["y"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(0.0));
+                // Quem lê a página rola aos poucos; só uma tela inteira merece passo próprio.
+                match self.steps.last_mut().map(|s| &mut s.action) {
+                    Some(Action::Scroll { y: before }) if before.signum() == y.signum() && before.abs() < screen => *before += y,
+                    _ => self.add(Action::Scroll { y }),
+                }
+            }
+            "upload" => {
+                self.note(t!("o navegador não revela a pasta do arquivo enviado: complete o caminho no passo de upload"));
+                self.add(Action::Upload { selector, path: literal(&text("v")) });
+            }
+            "type" => {
+                let same = |a: &str| !a.is_empty() && text("v") == a;
+                let hidden = v["hidden"].as_str().or(same(&self.password).then_some("senha"));
+                let written = match hidden {
+                    Some(name) => slot(name),
+                    None if same(&self.username) => slot("usuario"),
+                    None => literal(&text("v")),
+                };
+                // Conferida a cada tecla: mostrar a senha depois de digitá-la não pode trazê-la de volta.
+                if let Some(name) = hidden {
+                    self.hide(name);
+                }
+                // Cada tecla traz o texto inteiro do campo; só o último interessa.
+                if let Some(Action::Type { selector: s, text, .. }) = self.steps.last_mut().map(|s| &mut s.action) {
+                    if *s == selector {
+                        *text = written;
+                        return;
+                    }
+                }
+                if hidden == Some("codigo") {
+                    self.add(Action::Totp { secret: slot("chave2fa"), name: vars::local("codigo", lang::current()).into() });
+                }
+                self.add(Action::Type { selector, text: written, clear: true, delay_ms: 60 });
+            }
+            _ => {}
+        }
+    }
+
+    /// Avisa o que não foi gravado e devolve a variável que fica no lugar.
+    fn hide(&mut self, name: &str) -> String {
+        match name {
+            "codigo" => {}
+            "senha" => self.note(t!("a senha não foi gravada: o roteiro usa {{{{senha}}}}, da aba Conta de cada perfil")),
+            _ => self.note(t!("dados de cartão não são gravados: preencha a variável {{{{{name}}}}} por uma planilha", name = vars::local(name, lang::current()))),
+        }
+        slot(name)
+    }
+}
+
+/// A variável entre chaves, com o nome que a tela mostra. A página manda sempre o nome em português.
+fn slot(name: &str) -> String {
+    format!("{{{{{}}}}}", vars::local(name, lang::current()))
+}
+
+/// Chaves duplas digitadas pela pessoa não podem virar variável na hora de executar.
+fn literal(text: &str) -> String {
+    text.replace("{{", "{ {")
+}
+
+/// O mesmo para um endereço, que a própria página pode trocar. Ele continua levando ao mesmo lugar.
+fn literal_url(url: &str) -> String {
+    url.replace("{{", "%7B%7B")
+}
+
+impl App {
+    pub async fn start_recording(&self, id: &str) -> Result<()> {
+        let s = self.session(id).context(t!("abra o perfil antes de gravar"))?;
+        ensure!(!s.headless, "o perfil está aberto sem janela");
+        ensure!(self.sync_status().await.is_none_or(|x| x.master != id), "pare o sincronizador antes de gravar nesta janela");
+        let account = self.store.profile(id)?.account;
+        self.bring_back(&[id.into()]).await?;
+        let mut slot = self.recorder.lock().await;
+        ensure!(slot.is_none(), "já existe uma gravação em andamento");
+        *slot = Some(Recorder::start(s.clone(), account, self.events.clone()).await?);
+        drop(slot);
+        if let Some(w) = s.window() {
+            crate::layout::focus(w);
+        }
+        self.emit("recording", json!({}));
+        Ok(())
+    }
+
+    pub async fn recording(&self) -> Option<Recording> {
+        self.recorder.lock().await.as_ref().map(Recorder::status)
+    }
+
+    pub async fn remove_recorded(&self, index: usize) {
+        if let Some(r) = self.recorder.lock().await.as_ref() {
+            r.remove(index);
+        }
+        self.emit("recording", json!({}));
+    }
+
+    pub async fn stop_recording(&self) -> Option<Recording> {
+        let done = self.recorder.lock().await.take().map(|r| r.status());
+        self.emit("recording", json!({}));
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn junta_a_digitacao_e_esconde_a_senha() {
+        let mut d = Draft { username: "ana@x.com".into(), password: "segredo1".into(), trail: vec![Tab { target: "a".into(), by_page: false }], ..Default::default() };
+        for v in ["o", "oi", "oi {{x}}"] {
+            d.event(&json!({"t": "type", "s": "#a", "v": v}));
+        }
+        d.event(&json!({"t": "type", "s": "#u", "v": "ana@x.com"}));
+        d.event(&json!({"t": "type", "s": "#p", "hidden": "senha"}));
+        d.event(&json!({"t": "type", "s": "#p", "hidden": "senha"}));
+        // O site mostrou a senha e o campo deixou de se declarar como tal.
+        d.event(&json!({"t": "type", "s": "#p", "v": "segredo1"}));
+        d.event(&json!({"t": "press", "k": "Enter"}));
+        for (y, h) in [(300, 700), (500, 700), (200, 700), (-90, 700)] {
+            d.event(&json!({"t": "scroll", "y": y, "h": h}));
+        }
+        d.event(&json!({"t": "select", "s": "#mes", "hidden": "mes_validade"}));
+        d.at("b", Some(2));
+        d.at("b", Some(2));
+        d.add(Action::OpenTab { url: String::new() });
+        d.go("https://x.com/".into());
+        d.go("https://x.com/".into());
+        d.go("https://y.com/".into());
+        // A aba de um site lento é gravada em branco e completada quando ele responde.
+        d.add(Action::OpenTab { url: String::new() });
+        d.event(&json!({"t": "click", "s": "#b"}));
+        d.fill("https://z.com/");
+        let typed = |s: &str, t: &str| Step::from(Action::Type { selector: s.into(), text: t.into(), clear: true, delay_ms: 60 });
+        assert_eq!(d.steps, [
+            typed("#a", "oi { {x}}"), typed("#u", "{{usuario}}"), typed("#p", "{{senha}}"), Action::Press { key: "Enter".into() }.into(),
+            Action::Scroll { y: 800.0 }.into(), Action::Scroll { y: 200.0 }.into(), Action::Scroll { y: -90.0 }.into(),
+            Action::Select { selector: "#mes".into(), value: "{{mes_validade}}".into() }.into(),
+            Action::SwitchTab { target: "2".into() }.into(), Action::OpenTab { url: "https://x.com/".into() }.into(),
+            Action::Goto { url: "https://y.com/".into() }.into(), Action::OpenTab { url: "https://z.com/".into() }.into(), Action::Click { selector: "#b".into() }.into(),
+        ]);
+        assert_eq!(d.notes.len(), 2);
+    }
+
+    #[test]
+    fn a_pagina_nao_pede_variaveis() {
+        let mut d = Draft { trail: vec![Tab { target: "a".into(), by_page: false }], ..Default::default() };
+        for t in ["click", "type", "select", "upload"] {
+            d.event(&json!({"t": t, "s": "button[aria-label=\"{{senha}}\"]", "v": "x"}));
+        }
+        assert!(d.steps.is_empty() && d.notes.len() == 1 && d.notes[0].contains("chaves duplas"), "{:?} {:?}", d.steps, d.notes);
+        d.go("https://x.com/?a={{senha}}".into());
+        d.go("https://x.com/?a={{senha}}".into());
+        assert_eq!(d.steps, [Step::from(Action::Goto { url: "https://x.com/?a=%7B%7Bsenha}}".into() })]);
+    }
+}
