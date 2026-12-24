@@ -104,6 +104,10 @@ pub struct Tabs {
     /// A atual é a última que ainda existe.
     trail: Vec<String>,
     known: Vec<String>,
+    /// A em que o roteiro começou e as que ele mesmo abriu.
+    own: Vec<String>,
+    /// As outras que já estavam abertas quando ele usou a primeira.
+    before: Vec<String>,
     /// Abas e quadros em que o roteiro ligou o foco emulado.
     focused: Vec<String>,
     /// Onde foi o último clique ou digitação, a aba e o quadro: as teclas soltas vão para lá.
@@ -116,6 +120,42 @@ impl Tabs {
     /// Começa numa aba escolhida, em vez da que está na frente.
     pub fn at(target: String) -> Self {
         Self { trail: vec![target], ..Default::default() }
+    }
+
+    /// A conta das abas do roteiro começa na primeira que ele usa.
+    fn count_from(&mut self, current: &str, pages: &[Page]) {
+        if self.own.is_empty() {
+            self.own.push(current.into());
+            self.before = pages.iter().map(|p| p.target_id.clone()).filter(|id| id != current).collect();
+        }
+    }
+
+    /// Volta à conta de quem chamou. As que o roteiro chamado deixou abertas passam a ser dele; sem ter usado nenhuma antes, segue com a do chamado.
+    fn count_back(&mut self, (own, before): (Vec<String>, Vec<String>)) {
+        if own.is_empty() {
+            return;
+        }
+        let opened = std::mem::replace(&mut self.own, own).into_iter().skip(1);
+        self.own.extend(opened);
+        self.before = before;
+    }
+
+    /// A aba pedida num passo, em minúsculas. O número com `#` é entre as do roteiro que ainda existem: assim ele não depende das
+    /// que a pessoa tem abertas, nem das que os sites abriram, que têm a própria conta.
+    fn named(&self, pages: &[Page], wanted: &str) -> Option<usize> {
+        let digits = |n: &str| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse::<usize>().ok()?.checked_sub(1)).flatten();
+        let place = |id: &String| pages.iter().position(|p| p.target_id == *id);
+        if let Some(n) = wanted.strip_prefix("#p").and_then(digits) {
+            // As do próprio perfil podem entrar na lista só depois de o roteiro começar, e ninguém as abriu.
+            let popup = |p: &Page| p.opener.is_some() && !self.own.contains(&p.target_id) && !self.before.contains(&p.target_id);
+            pages.iter().enumerate().filter(|(_, p)| popup(p)).nth(n).map(|(i, _)| i)
+        } else if let Some(n) = wanted.strip_prefix('#').and_then(digits) {
+            self.own.iter().filter_map(place).nth(n)
+        } else if let Ok(n) = wanted.parse::<usize>() {
+            n.checked_sub(1).filter(|i| *i < pages.len())
+        } else {
+            pages.iter().position(|p| p.title.to_lowercase().contains(wanted) || p.url.to_lowercase().contains(wanted))
+        }
     }
 }
 
@@ -183,8 +223,11 @@ impl Runner<'_> {
             }
             Action::OpenTab { url } => {
                 let url = normalize_url(&self.fill(url).await?);
+                // A em que o roteiro está entra na conta antes da nova.
+                let _ = self.page().await;
                 let r = self.session.cdp.call("Target.createTarget", json!({"url": "about:blank"}), None).await?;
                 let target = r["targetId"].as_str().context(t!("a aba não abriu"))?.to_string();
+                self.tabs.lock().unwrap().own.push(target.clone());
                 let sid = self.show_tab(|pages| pages.iter().position(|p| p.target_id == target)).await?;
                 if !url.is_empty() {
                     self.goto(&sid, &url).await?;
@@ -193,16 +236,18 @@ impl Runner<'_> {
             Action::SwitchTab { target } => {
                 let wanted = self.fill(target).await?.trim().to_lowercase();
                 ensure!(!wanted.is_empty(), "informe o número da aba ou parte do título");
-                let number: Option<usize> = wanted.parse().ok();
-                self.show_tab(|pages| match number {
-                    Some(n) => n.checked_sub(1).filter(|i| *i < pages.len()),
-                    None => pages.iter().position(|p| p.title.to_lowercase().contains(&wanted) || p.url.to_lowercase().contains(&wanted)),
-                })
-                .await
-                .with_context(|| t!("aba não encontrada: {wanted}"))?;
+                let _ = self.page().await;
+                self.show_tab(|pages| self.tabs.lock().unwrap().named(pages, &wanted)).await.with_context(|| t!("aba não encontrada: {wanted}"))?;
             }
-            Action::CloseTab => {
-                let page = self.page().await?;
+            Action::CloseTab { target } => {
+                let current = self.page().await?;
+                let wanted = self.fill(target).await?.trim().to_lowercase();
+                // Uma variável vazia não pode virar a aba atual.
+                ensure!(!wanted.is_empty() || target.trim().is_empty(), "informe o número da aba ou parte do título");
+                let page = match wanted.as_str() {
+                    "" => current.clone(),
+                    _ => self.find_tab(|pages| self.tabs.lock().unwrap().named(pages, &wanted)).await.with_context(|| t!("aba não encontrada: {wanted}"))?,
+                };
                 ensure!(self.session.pages().len() > 1, "é a única aba aberta; fechá-la encerraria o navegador");
                 self.session.close_tab(&page).await?;
                 for _ in 0..40 {
@@ -211,8 +256,11 @@ impl Runner<'_> {
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                let back = self.page().await?.target_id;
-                self.show_tab(|pages| pages.iter().position(|p| p.target_id == back)).await?;
+                // Fechar uma de trás não tira o roteiro da dele.
+                if page.target_id == current.target_id {
+                    let back = self.page().await?.target_id;
+                    self.show_tab(|pages| pages.iter().position(|p| p.target_id == back)).await?;
+                }
             }
             Action::WaitFor { selector, timeout_ms } => {
                 self.wait(&self.fill(selector).await?, "show()", *timeout_ms).await?;
@@ -420,7 +468,11 @@ impl Runner<'_> {
             Action::RunScript { script_id } => {
                 ensure!(depth < 10, "roteiros chamando uns aos outros sem parar");
                 let script = self.store.script(script_id)?;
-                let flow = self.run(&script.steps, inner, 1, depth + 1).await.with_context(|| t!("no roteiro “{}”", script.name))?;
+                // Cada roteiro conta as próprias abas.
+                let ours = { let mut t = self.tabs.lock().unwrap(); (std::mem::take(&mut t.own), std::mem::take(&mut t.before)) };
+                let flow = self.run(&script.steps, inner, 1, depth + 1).await;
+                self.tabs.lock().unwrap().count_back(ours);
+                let flow = flow.with_context(|| t!("no roteiro “{}”", script.name))?;
                 // "Sair da repetição" no roteiro chamado não mexe nas repetições de quem chamou.
                 return Ok(if flow == Flow::Stop { Flow::Stop } else { Flow::Next });
             }
@@ -522,13 +574,19 @@ impl Runner<'_> {
                 }
             }
             t.trail.retain(|id| pages.iter().any(|p| p.target_id == *id));
-            t.trail.last().and_then(|id| pages.iter().find(|p| p.target_id == *id).cloned())
+            let current = t.trail.last().and_then(|id| pages.iter().find(|p| p.target_id == *id).cloned());
+            if let Some(p) = &current {
+                t.count_from(&p.target_id, &pages);
+            }
+            current
         };
         if let Some(p) = current {
             return Ok(p);
         }
         let p = self.session.active_page().await?;
-        self.tabs.lock().unwrap().trail.push(p.target_id.clone());
+        let mut t = self.tabs.lock().unwrap();
+        t.trail.push(p.target_id.clone());
+        t.count_from(&p.target_id, &pages);
         Ok(p)
     }
 
@@ -593,17 +651,21 @@ impl Runner<'_> {
     }
 
     /// Espera a aba escolhida existir, traz para a frente e devolve a sessão dela.
-    async fn show_tab(&self, pick: impl Fn(&[Page]) -> Option<usize>) -> Result<String> {
+    async fn find_tab(&self, pick: impl Fn(&[Page]) -> Option<usize>) -> Result<Page> {
         let started = Instant::now();
-        let page = loop {
+        loop {
             self.session.refresh_pages().await?;
             let pages = self.session.pages();
             if let Some(i) = pick(&pages) {
-                break pages[i].clone();
+                return Ok(pages[i].clone());
             }
             ensure!(started.elapsed() < Duration::from_secs(10), "a aba não apareceu");
             tokio::time::sleep(Duration::from_millis(100)).await;
-        };
+        }
+    }
+
+    async fn show_tab(&self, pick: impl Fn(&[Page]) -> Option<usize>) -> Result<String> {
+        let page = self.find_tab(pick).await?;
         self.tabs.lock().unwrap().trail.push(page.target_id.clone());
         self.session.cdp.call("Target.activateTarget", json!({"targetId": page.target_id}), None).await?;
         // Janela minimizada não tem aba visível; nesse caso segue assim mesmo.
@@ -834,6 +896,39 @@ pub fn file_label(name: &str, index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn o_numero_da_aba_e_do_roteiro() {
+        let page = |id: &str| Page { target_id: id.into(), session_id: id.into(), url: format!("https://{id}.com/#2"), title: format!("Aba {id}"), opener: id.starts_with("pop").then(|| "a".into()), wanted: None, private: false, own_eco: None, eco: 0, resting: false, muted: false };
+        let pages = |ids: &str| ids.split(' ').map(page).collect::<Vec<_>>();
+        let named = |t: &Tabs, now: &str, wanted: &str| t.named(&pages(now), wanted).map(|i| now.split(' ').nth(i).unwrap().to_string());
+        let mut t = Tabs::default();
+        t.count_from("a", &pages("antiga a outra popantigo"));
+        t.own.extend(["b".to_string(), "c".into()]);
+        let now = "antiga a outra popantigo b atrasada pop c pop2";
+        for (wanted, want) in [("#1", "a"), ("#2", "b"), ("#3", "c"), ("#p1", "pop"), ("#p2", "pop2"), ("2", "a"), ("5", "b"), ("aba c", "c"), ("outra.com", "outra")] {
+            assert_eq!(named(&t, now, wanted).as_deref(), Some(want), "{wanted}");
+        }
+        for wanted in ["#0", "#4", "#p0", "#p3", "0", "10", "#p", "#"] {
+            assert!(named(&t, now, wanted).is_none_or(|_| wanted == "#"), "{wanted}");
+        }
+        assert_eq!(named(&t, "antiga a outra c", "#2").as_deref(), Some("c"), "a que fechou sai da conta");
+        assert_eq!(named(&t, "antiga outra", "#1"), None, "nunca uma da pessoa");
+        // Um roteiro chamado conta a partir da aba em que foi chamado, e deixa as dele para quem o chamou.
+        let ours = (std::mem::take(&mut t.own), std::mem::take(&mut t.before));
+        t.count_from("pop", &pages(now));
+        t.own.push("nova".into());
+        let now = "antiga a outra b pop c pop2 nova";
+        assert_eq!([named(&t, now, "#1"), named(&t, now, "#2"), named(&t, now, "#p1")], [Some("pop".into()), Some("nova".into()), None]);
+        t.count_back(ours);
+        assert_eq!([named(&t, now, "#3"), named(&t, now, "#4"), named(&t, now, "#p1")], [Some("c".into()), Some("nova".into()), Some("pop".into())]);
+        // Chamado antes de quem o chamou usar uma aba: a primeira continua sendo a em que tudo começou.
+        let mut t = Tabs::default();
+        t.count_from("a", &pages("antiga a"));
+        t.own.push("b".into());
+        t.count_back((vec![], vec![]));
+        assert_eq!([named(&t, "antiga a b", "#1"), named(&t, "antiga a b", "#2")], [Some("a".into()), Some("b".into())]);
+    }
 
     #[test]
     fn cada_codigo_do_act_vira_uma_frase() {

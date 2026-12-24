@@ -312,6 +312,132 @@ async fn grava_link_aberto_em_outra_aba() {
     assert!(steps[1]["type"] == "openTab" && steps[1]["url"].as_str().unwrap().contains("/item/"), "{steps:?}");
 }
 
+/// Fechar uma aba de trás também é um passo: sem ele, os números das abas seguintes só valeriam para quem gravou.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn grava_aba_fechada_atras() {
+    let e = env().await;
+    let at = |path: &str| format!("http://127.0.0.1:{}/{path}", e.port);
+    let made = e.app.create_profiles(Profile { start_urls: vec![at("loja")], ..profile(&motor(), "Atrás") }, 3).unwrap();
+    let s = e.app.open(&made[0].id, OpenWith::default()).await.unwrap();
+    until(&s, "document.readyState==='complete' && document.title==='Loja 1'").await;
+    let first = s.active_page().await.unwrap().target_id;
+    e.app.start_recording(&made[0].id).await.unwrap();
+    let steps = || futures_util::future::FutureExt::now_or_never(e.app.recording()).flatten().map(|r| r.steps).unwrap_or_default();
+    let mut more = vec![];
+    for (i, path) in ["lista", "jogo"].iter().enumerate() {
+        more.push(s.open_tab(&at(path), json!({})).await.unwrap());
+        wait("o passo da aba", || steps().len() >= 2 + i).await;
+        // Quem saiu da frente ainda acende por um instante, para a miniatura.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+    let behind = s.pages().into_iter().find(|p| p.target_id == more[0]).unwrap();
+    s.close_tab(&behind).await.unwrap();
+    wait("o passo de fechar", || steps().len() >= 4).await;
+    for (i, t) in [&first, &more[1]].into_iter().enumerate() {
+        s.cdp.call("Target.activateTarget", json!({"targetId": t}), None).await.unwrap();
+        wait("a troca de aba", || steps().len() >= 5 + i).await;
+        // O Firefox demora a esconder a que saiu, e só depois disso ela percebe que voltou.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+    let mut recorded = e.app.stop_recording().await.unwrap().steps;
+    e.app.close_all().await;
+    assert_eq!(json!(recorded), json!([
+        {"type": "goto", "url": at("loja")}, {"type": "openTab", "url": at("lista")}, {"type": "openTab", "url": at("jogo")},
+        {"type": "closeTab", "target": "#2"}, {"type": "switchTab", "target": "#1"}, {"type": "switchTab", "target": "#2"},
+    ]));
+
+    let place = |name: &str| Step::from(Action::Eval { code: "return location.pathname".into(), name: name.into() });
+    recorded.push(place("fim"));
+    let recorded = e.app.save_script(Script { name: "gravado".into(), steps: recorded, ..Default::default() }).unwrap();
+    // Escrito à mão: pelo endereço, sem sair da atual; uma variável vazia não fecha a atual; e a atual pelo título.
+    let by_hand = script(&e.app, "à mão", json!([
+        {"type": "goto", "url": at("loja")}, {"type": "openTab", "url": at("lista")}, {"type": "openTab", "url": at("jogo")},
+        {"type": "closeTab", "target": "/LISTA"}, place("segue"), {"type": "setVar", "name": "nada", "value": ""}, {"type": "closeTab", "target": "{{nada}}", "optional": true}, place("fica"),
+        {"type": "openTab", "url": at("lista")}, {"type": "switchTab", "target": "jogo"}, {"type": "closeTab", "target": "jogo"}, place("volta à"),
+        {"type": "closeTab"}, place("primeira"), {"type": "closeTab"},
+    ]));
+    // Cada um no seu perfil: um que já rodou reabre com as abas em que parou.
+    for (at, id, status, message, want) in [
+        (1, &recorded.id, "done", "", json!({"fim": "/jogo"})),
+        (2, &by_hand.id, "error", "passo 15: é a única aba aberta; fechá-la encerraria o navegador", json!({"segue": "/jogo", "fica": "/jogo", "volta à": "/lista", "primeira": "/loja"})),
+    ] {
+        e.app.run_script(id, RunOptions { profile_ids: vec![made[at].id.clone()], headless: true, close_after: true, ..Default::default() }, RunBy::Person).unwrap();
+        let run = finished(&e.app).await.profiles.remove(0);
+        assert_eq!((run.status.as_str(), run.message.as_str()), (status, message), "{run:?}");
+        for (name, path) in want.as_object().unwrap() { assert_eq!(&run.data[name], path, "{name}: {run:?}"); }
+    }
+    e.app.close_all().await;
+}
+
+/// Um roteiro gravado só conta com as abas dele: as que já estavam abertas, ao gravar ou ao repetir, não mudam nada nem são fechadas.
+/// Um link aberto em outra aba logo depois de um clique é dessa pessoa, e não do clique.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn grava_com_outras_abas_abertas() {
+    let e = env().await;
+    let at = |path: &str| format!("http://127.0.0.1:{}/{path}", e.port);
+    let made = e.app.create_profiles(Profile { start_urls: vec![at("lista"), at("jogo")], ..profile(&motor(), "Outras") }, 2).unwrap();
+    let s = e.app.open(&made[0].id, OpenWith::default()).await.unwrap();
+    let paths = |s: &Session| s.pages().iter().map(|p| p.url.rsplit(&format!(":{}", e.port)).next().unwrap().to_string()).collect::<Vec<_>>();
+    wait("as abas do perfil", || paths(&s) == ["/lista", "/jogo"]).await;
+    let old = s.pages();
+    let start = s.open_tab(&at("loja"), json!({})).await.unwrap();
+    until(&s, "document.readyState==='complete' && document.title==='Loja 1'").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    e.app.start_recording(&made[0].id).await.unwrap();
+    let steps = || futures_util::future::FutureExt::now_or_never(e.app.recording()).flatten().map(|r| r.steps).unwrap_or_default();
+    let show = |t: String| { let s = s.clone(); async move {
+        s.cdp.call("Target.activateTarget", json!({"targetId": t}), None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    } };
+    mouse(&s, ".preco").await;
+    wait("o clique", || steps().len() == 2).await;
+    let sid = s.active_page().await.unwrap().session_id;
+    let link = s.cdp.eval(&sid, "(r=>[r.x+r.width/2,r.y+r.height/2])(document.querySelector('.produto a').getBoundingClientRect())").await.unwrap();
+    for kind in ["mousePressed", "mouseReleased"] {
+        s.cdp.call("Input.dispatchMouseEvent", json!({"type": kind, "x": link[0], "y": link[1], "button": "left", "buttons": 1, "clickCount": 1, "modifiers": 2}), Some(&sid)).await.unwrap();
+    }
+    wait("a aba do link", || steps().len() == 3).await;
+    let item = s.pages().last().unwrap().target_id.clone();
+    s.close_tab(&old[0]).await.unwrap();
+    // Vai à do link e volta: no Chrome ela abre atrás.
+    show(item.clone()).await;
+    show(start.clone()).await;
+    mouse(&s, "#nova").await;
+    let popup = tab(&s, "/item/aba").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    s.close_tab(&popup).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    show(item.clone()).await;
+    let first = s.pages().into_iter().find(|p| p.target_id == start).unwrap();
+    s.close_tab(&first).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let mut recorded = e.app.stop_recording().await.unwrap().steps;
+    e.app.close_all().await;
+    let kinds: Vec<Value> = recorded.iter().map(|s| json!(s)).map(|s| json!([s["type"], s["target"]])).collect();
+    assert_eq!(json!(kinds), json!([
+        ["goto", null], ["click", null], ["openTab", null], ["switchTab", "#1"], ["click", null], ["switchTab", "#1"], ["switchTab", "#2"], ["closeTab", "#1"],
+    ]), "{}", json!(recorded));
+
+    recorded.push(Action::Eval { code: "return location.pathname".into(), name: "fim".into() }.into());
+    let script = e.app.save_script(Script { name: "outras".into(), steps: recorded, ..Default::default() }).unwrap();
+    let s = e.app.open(&made[1].id, OpenWith::default()).await.unwrap();
+    wait("as abas do outro perfil", || paths(&s) == ["/lista", "/jogo"]).await;
+    // A que nasce atrás passa um instante como a mais recente.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let front = s.active_page().await.unwrap().target_id;
+    let kept = s.pages().into_iter().find(|p| p.target_id != front).unwrap().target_id;
+    // A segunda vez, na mesma janela, começa com as abas que a primeira deixou.
+    for left in [3, 4] {
+        e.app.run_script(&script.id, RunOptions { profile_ids: vec![made[1].id.clone()], ..Default::default() }, RunBy::Person).unwrap();
+        let run = finished(&e.app).await.profiles.remove(0);
+        assert_eq!((run.status.as_str(), run.message.as_str(), &run.data["fim"]), ("done", "", &json!("/item/Caneta")), "{run:?}");
+        assert!(s.pages().len() == left && s.pages().iter().any(|p| p.target_id == kept), "a aba da pessoa fica: {:?}", paths(&s));
+    }
+    e.app.close_all().await;
+}
+
 /// Um botão que se chama `{{senha}}` é gravado pela posição: pelo nome, o roteiro entregaria a senha à página.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
@@ -401,6 +527,7 @@ async fn agir_em_todas_nao_sai_em_dobro() {
 
     for (path, want) in [("jogo", vec!["", "jogo"]), ("lista", vec!["", "jogo", "lista"])] {
         e.app.navigate(&ids, &format!("{home}{path}"), true).await.unwrap();
+        for x in &s { wait("a página em cada janela", || paths(x).iter().any(|p| p == path)).await; }
         tokio::time::sleep(Duration::from_millis(1500)).await;
         for (i, x) in s.iter().enumerate() { assert_eq!(paths(x), want, "janela {i}"); }
     }

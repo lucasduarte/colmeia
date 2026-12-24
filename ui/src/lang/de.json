@@ -1131,7 +1131,7 @@
  "site.com/pagina": "website.de/seite",
  "Endereço (vazio abre em branco)": "Adresse (ohne Angabe: leere Seite)",
  "Número da aba ou parte do título": "Nummer des Tabs oder Teil des Titels",
- "Volta para a aba anterior": "Kehrt zum vorherigen Tab zurück",
+ "Número ou título (vazio fecha a atual)": "Nummer oder Titel (ohne Angabe: aktueller Tab)",
  "s no máximo": "s maximal",
  "a": "bis",
  "segundos": "Sekunden",

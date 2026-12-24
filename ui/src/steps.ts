@@ -144,7 +144,7 @@ export function summary(s: Step): [string, string] {
     case 'press': return [label, s.key];
     case 'scroll': return [label, `${s.y} px`];
     case 'wait': return [label, t('{min} a {max} s', { min: s.minMs / 1000, max: s.maxMs / 1000 })];
-    case 'switchTab': return [label, s.target];
+    case 'switchTab': case 'closeTab': return [label, s.target ?? ''];
     default: return [label, 'selector' in s ? s.selector : ''];
   }
 }

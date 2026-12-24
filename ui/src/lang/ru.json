@@ -1243,7 +1243,7 @@
  "site.com/pagina": "site.com/page",
  "Endereço (vazio abre em branco)": "Адрес (если пусто, вкладка будет пустой)",
  "Número da aba ou parte do título": "Номер вкладки или часть заголовка",
- "Volta para a aba anterior": "Возвращает на предыдущую вкладку",
+ "Número ou título (vazio fecha a atual)": "Номер или заголовок (если пусто, закроется текущая)",
  "s no máximo": "с максимум",
  "a": "–",
  "segundos": "с",

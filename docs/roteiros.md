@@ -27,6 +27,10 @@ Ao executar, **Abrir sem janela** roda os perfis escondidos. Perfis com senha pr
 - Entre um passo e outro, **Pausa** coloca uma espera ali mesmo, com o tempo da última que você colocou. **Pausa entre
   todos os passos** preenche o roteiro inteiro de uma vez, inclusive dentro dos blocos e entre uma volta e outra
   das repetições. Cada pausa sorteia um tempo entre o mínimo e o máximo; iguais, o tempo é fixo.
+- **Ir para a aba** e **Fechar a aba** aceitam o número da aba na janela ou parte do título ou do endereço. `#2` é a
+  segunda aba do próprio roteiro: a em que ele começou é a `#1`, e as que já estavam abertas não contam. `#p1` é a
+  primeira que um site abriu. É assim que as gravações escrevem, para o roteiro valer em qualquer janela.
+- **Fechar a aba** em branco fecha a atual e volta para a anterior. Fechar outra não sai da atual.
 - Se o navegador for fechado no meio, o roteiro para em uns 3 segundos naquele perfil e diz o motivo.
 - Clicar, digitar, escolher e extrair esperam o elemento por até 15 segundos. Clicar e digitar também esperam ele
   aparecer e ficar ativado.

@@ -29,12 +29,14 @@
   if (document.readyState !== 'loading') learn();
   on('pointerdown', learn);
   on('keydown', learn);
+  // O navegador baixa um link com `download` do próprio site ali mesmo: esse segue como clique.
+  const opens = (e) => { const a = closest(e, 'a[href],area[href]'); return !!a && !(a.hasAttribute('download') && a.origin === location.origin); };
   let entered = 0;
   let labelled = null;
   on('click', (e, real) => {
     if (e.button !== 0 || real.nodeType !== 1) return;
     // Abre o link em outra aba, e é ela que vira passo.
-    if ((e.ctrlKey || e.shiftKey || e.metaKey) && closest(real, 'a[href]')) return;
+    if ((e.ctrlKey || e.shiftKey || e.metaKey) && opens(real)) return send({ t: 'link' });
     const target = closest(real, 'a,button,input,select,textarea,label,summary,option,[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=checkbox],[role=switch],[onclick]') || real;
     // O navegador repete o clique do rótulo no campo dele, e o Enter vira clique no botão do formulário.
     if (e.detail === 0 && Date.now() - entered < 1000) return;
@@ -44,6 +46,7 @@
     if (field && (editable(field) || /^(SELECT|OPTION)$/.test(field.tagName) || field.type === 'file')) return;
     send({ t: 'click', s: selector(target) });
   });
+  on('auxclick', (e, real) => { if (e.button === 1 && opens(real)) send({ t: 'link' }); });
   // Num campo dentro de um componente, "change" não chega aqui; "input" chega.
   on('input', (e, f) => {
     if (f.nodeType !== 1) return;

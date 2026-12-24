@@ -105,7 +105,8 @@ export type Condition =
 export type Step = (
   | { type: 'goto' | 'openTab'; url: string }
   | { type: 'switchTab'; target: string }
-  | { type: 'closeTab' | 'screenshot' | 'break' | 'continue' }
+  | { type: 'closeTab'; target?: string }
+  | { type: 'screenshot' | 'break' | 'continue' }
   | { type: 'waitFor'; selector: string; timeoutMs: number }
   | { type: 'wait'; minMs: number; maxMs: number }
   | { type: 'scroll'; y: number }

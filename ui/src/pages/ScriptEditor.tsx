@@ -159,7 +159,7 @@ function Fields({ step: s, self, onChange }: { step: Step; self: string; onChang
     case 'goto': return text(t('site.com/pagina'), s.url, (url) => onChange({ ...s, url }));
     case 'openTab': return text(t('Endereço (vazio abre em branco)'), s.url, (url) => onChange({ ...s, url }));
     case 'switchTab': return text(t('Número da aba ou parte do título'), s.target, (target) => onChange({ ...s, target }));
-    case 'closeTab': return <span className="dim">{t('Volta para a aba anterior')}</span>;
+    case 'closeTab': return text(t('Número ou título (vazio fecha a atual)'), s.target ?? '', (target) => onChange({ ...s, target }));
     case 'waitFor': return <>{selector}{number(t('s no máximo'), s.timeoutMs / 1000, (v) => onChange({ ...s, timeoutMs: ms(v) }))}</>;
     case 'wait': return <>{number(t('a'), s.minMs / 1000, (v) => onChange({ ...s, minMs: ms(v), maxMs: Math.max(ms(v), s.maxMs) }))}{number(t('segundos'), s.maxMs / 1000, (v) => onChange({ ...s, maxMs: ms(v) }))}</>;
     case 'scroll': return number('px', s.y, (y) => onChange({ ...s, y }), 100);

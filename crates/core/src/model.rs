@@ -460,9 +460,11 @@ pub enum Action {
     // Página
     Goto { url: String },
     OpenTab { url: String },
-    /// Número da aba ou parte do título ou do endereço.
+    /// Número da aba na janela, parte do título ou do endereço, `#2` para a segunda aba do roteiro ou `#p1` para a primeira que um
+    /// site abriu. A aba em que o roteiro começa é a `#1`, e as que já estavam abertas não contam.
     SwitchTab { target: String },
-    CloseTab,
+    /// O mesmo que em `SwitchTab`; vazio fecha a atual.
+    CloseTab { #[serde(default, skip_serializing_if = "String::is_empty")] target: String },
     WaitFor { selector: String, #[serde(default = "default_timeout")] timeout_ms: u64 },
     Wait { min_ms: u64, max_ms: u64 },
     Scroll { y: f64 },

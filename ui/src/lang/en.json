@@ -1131,7 +1131,7 @@
  "site.com/pagina": "site.com/page",
  "Endereço (vazio abre em branco)": "Address (leave empty for a blank tab)",
  "Número da aba ou parte do título": "Tab number or part of its title",
- "Volta para a aba anterior": "Goes back to the previous tab",
+ "Número ou título (vazio fecha a atual)": "Number or title (leave empty for the current one)",
  "s no máximo": "s max",
  "a": "to",
  "segundos": "seconds",

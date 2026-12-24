@@ -1131,7 +1131,7 @@
  "site.com/pagina": "site.com/page",
  "Endereço (vazio abre em branco)": "Adresse (si vide, onglet vierge)",
  "Número da aba ou parte do título": "Numéro de l’onglet ou partie du titre",
- "Volta para a aba anterior": "Revient à l’onglet précédent",
+ "Número ou título (vazio fecha a atual)": "Numéro ou titre (si vide, ferme l’onglet actuel)",
  "s no máximo": "s au maximum",
  "a": "à",
  "segundos": "s",

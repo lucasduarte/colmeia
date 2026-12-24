@@ -1075,7 +1075,7 @@
  "site.com/pagina": "例如 site.com/page",
  "Endereço (vazio abre em branco)": "网址（留空则打开空白页）",
  "Número da aba ou parte do título": "标签页序号或标题的一部分",
- "Volta para a aba anterior": "返回上一个标签页",
+ "Número ou título (vazio fecha a atual)": "序号或标题（留空则关闭当前标签页）",
  "s no máximo": "秒（上限）",
  "a": "至",
  "segundos": "秒",

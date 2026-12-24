@@ -37,8 +37,14 @@ struct Draft {
     password: String,
     /// Quando o último passo que pode abrir uma aba entrou na gravação.
     acted: Option<Instant>,
+    /// Links que a pessoa abriu em outra aba e que ainda não apareceram.
+    links: Vec<Instant>,
     /// A aba aberta por último sem que se soubesse o endereço.
     blank: Option<String>,
+    /// A aba em que a gravação começou e as que têm um passo de abrir, e as que os sites abriram por causa de um passo. Só o que os
+    /// avisos contam mexe nelas: a lista da janela já pode estar adiante deles.
+    own: Vec<String>,
+    popups: Vec<String>,
     /// Quando a última aba fechou e quantos passos havia antes da primeira da fila: podem ser todas de uma janela fechando.
     closing: Option<(Instant, usize)>,
 }
@@ -60,7 +66,7 @@ pub struct Recording {
 
 impl Recorder {
     pub async fn start(session: Arc<Session>, account: Account, app: broadcast::Sender<AppEvent>) -> Result<Self> {
-        let events = session.events.subscribe();
+        let (events, began) = (session.events.subscribe(), Instant::now());
         let scripts = Scripts::default();
         for sid in session.input_sessions() {
             let done = watch(&session, &sid, &scripts).await;
@@ -70,12 +76,12 @@ impl Recorder {
             }
         }
         let page = session.active_page().await?;
-        let mut draft = Draft { username: account.username, password: account.password, trail: vec![Tab { target: page.target_id, by_page: false }], ..Default::default() };
+        let mut draft = Draft { username: account.username, password: account.password, own: vec![page.target_id.clone()], trail: vec![Tab { target: page.target_id, by_page: false }], ..Default::default() };
         if page.url.starts_with("http") {
             draft.add(Action::Goto { url: literal_url(&page.url) });
         }
         let draft = Arc::new(Mutex::new(draft));
-        let task = tokio::spawn(follow(session.clone(), draft.clone(), scripts.clone(), events, app));
+        let task = tokio::spawn(follow(session.clone(), began, draft.clone(), scripts.clone(), events, app));
         Ok(Self { session, task, scripts, draft })
     }
 
@@ -114,7 +120,7 @@ async fn watch(s: &Session, sid: &str, scripts: &Scripts) -> Result<()> {
     Ok(())
 }
 
-async fn follow(s: Arc<Session>, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut events: broadcast::Receiver<PageEvent>, app: broadcast::Sender<AppEvent>) {
+async fn follow(s: Arc<Session>, began: Instant, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut events: broadcast::Receiver<PageEvent>, app: broadcast::Sender<AppEvent>) {
     // Um clique pode fechar o próprio quadro antes de dar tempo de descrevê-lo de novo.
     let mut frames: HashMap<(String, Vec<u64>), String> = HashMap::new();
     let mut typed = Typed::default();
@@ -142,6 +148,11 @@ async fn follow(s: Arc<Session>, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut
             PageEvent::Record { session, payload } => {
                 let Some((_, page)) = s.page_of(&session) else { continue };
                 let Ok(mut v) = serde_json::from_str::<Value>(&payload) else { continue };
+                // A aba que vem a seguir foi pedida pela pessoa, e não pelo último passo.
+                if v["t"] == "link" {
+                    draft.lock().unwrap().links.push(Instant::now());
+                    continue;
+                }
                 let path: Vec<u64> = v["f"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
                 let mut lost = false;
                 if !path.is_empty() {
@@ -177,18 +188,28 @@ async fn follow(s: Arc<Session>, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut
                     d.fill(&page.url);
                 }
             }
-            PageEvent::Created { target, by_page, .. } => {
-                if let Some(p) = s.pages().iter().find(|p| p.target_id == target) {
-                    let _ = watch(&s, &p.session_id, &scripts).await;
+            PageEvent::Created { target, by_page, born } => {
+                // Uma que já fechou não deixa passo nenhum, nem o de fechar.
+                let Some(p) = s.pages().into_iter().find(|p| p.target_id == target) else { continue };
+                let _ = watch(&s, &p.session_id, &scripts).await;
+                // As que o perfil ainda abria quando a gravação começou não são da pessoa, e a em que ela começou já está contada.
+                if born < began || draft.lock().unwrap().own.contains(&target) {
+                    continue;
                 }
                 // A que a página abriu sem nenhum passo gravado por trás, como num clique do botão do meio, precisa de um passo próprio.
-                let by_page = by_page && draft.lock().unwrap().acted.is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+                let by_page = {
+                    let mut d = draft.lock().unwrap();
+                    !d.take_link() && by_page && d.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(8))
+                };
                 let url = if by_page { String::new() } else { landed(&s, &target).await };
                 let mut d = draft.lock().unwrap();
                 d.closing = None;
-                if !by_page {
+                if by_page {
+                    d.popups.push(target.clone());
+                } else {
                     d.blank = url.is_empty().then(|| target.clone());
                     d.add(Action::OpenTab { url: literal_url(&url) });
+                    d.own.push(target.clone());
                 }
                 d.trail.push(Tab { target, by_page });
             }
@@ -204,19 +225,8 @@ async fn follow(s: Arc<Session>, draft: Arc<Mutex<Draft>>, scripts: Scripts, mut
                     let _ = app.send(AppEvent { kind: "recording".into(), payload: json!({}) });
                     continue;
                 }
-                // Só a deste aviso: outra que também já fechou tem o próprio, e o passo dela.
-                let current = d.trail.last().filter(|t| t.target == gone).map(|t| t.by_page);
-                d.trail.retain(|t| t.target != gone);
-                match current {
-                    Some(by_page) => {
-                        let back = d.trail.last().and_then(|t| number(&t.target));
-                        // Uma aba aberta pelo site costuma se fechar sozinha; mandar fechar de novo erraria a aba.
-                        match back {
-                            Some(n) if by_page => d.add(Action::SwitchTab { target: n.to_string() }),
-                            _ => d.add(Action::CloseTab),
-                        }
-                    }
-                    _ => continue,
+                if !d.closed(&gone, number) {
+                    continue;
                 }
             }
             _ => continue,
@@ -263,9 +273,50 @@ impl Draft {
         let by_page = self.trail.iter().find(|t| t.target == target).is_some_and(|t| t.by_page);
         self.trail.retain(|t| t.target != target);
         self.trail.push(Tab { target: target.into(), by_page });
-        if let Some(n) = number {
-            self.add(Action::SwitchTab { target: n.to_string() });
+        if let Some(target) = self.name(target, number) {
+            self.add(Action::SwitchTab { target });
         }
+    }
+
+    /// A aba que apareceu é a de um link que a pessoa mandou abrir em outra. Depois de um passo mais novo que ele, é desse passo.
+    fn take_link(&mut self) -> bool {
+        let acted = self.acted;
+        self.links.retain(|t| t.elapsed() < Duration::from_secs(10));
+        self.links.pop_if(|t| acted.is_none_or(|a| a < *t)).is_some()
+    }
+
+    /// Como o roteiro chama a aba. O número entre as que ele abriu vale mesmo que a janela em que se repete tenha outras; uma que já
+    /// estava aberta só tem o lugar na janela.
+    fn name(&self, target: &str, number: Option<usize>) -> Option<String> {
+        let place = |all: &[String]| all.iter().position(|t| t == target).map(|i| i + 1);
+        place(&self.own).map(|n| format!("#{n}")).or_else(|| place(&self.popups).map(|n| format!("#p{n}"))).or_else(|| number.map(|n| n.to_string()))
+    }
+
+    /// Devolve se a aba que fechou virou um passo.
+    fn closed(&mut self, gone: &str, number: impl Fn(&str) -> Option<usize>) -> bool {
+        let name = self.name(gone, None);
+        self.own.retain(|t| t != gone);
+        self.popups.retain(|t| t != gone);
+        // Só a deste aviso: outra que também já fechou tem o próprio, e o passo dela.
+        let Some(i) = self.trail.iter().position(|t| t.target == gone) else { return false };
+        let current = i + 1 == self.trail.len();
+        let by_page = self.trail.remove(i).by_page;
+        let back = self.trail.last().and_then(|t| Some((self.name(&t.target, number(&t.target))?, t.by_page)));
+        // Só as do roteiro se fecham: a que o site abriu costuma se fechar sozinha, e mandar fechar de novo erraria a aba; as que já
+        // estavam abertas são de quem gravou, e as de quem repete são outras.
+        match (current, name.filter(|_| !by_page), back) {
+            (true, Some(_), _) => self.add(Action::CloseTab { target: String::new() }),
+            (true, None, Some((target, _))) => self.add(Action::SwitchTab { target }),
+            (false, Some(target), back) => {
+                // Ao repetir, a aba do site pode ainda não ter aberto, e fechar antes a que a abre a impediria de abrir.
+                if let Some((front, true)) = back {
+                    self.add(Action::SwitchTab { target: front });
+                }
+                self.add(Action::CloseTab { target });
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// A aba que tinha sido gravada em branco chegou a um endereço.
@@ -454,6 +505,55 @@ mod tests {
             Action::Goto { url: "https://y.com/".into() }.into(), Action::OpenTab { url: "https://z.com/".into() }.into(), Action::Click { selector: "#b".into() }.into(),
         ]);
         assert_eq!(d.notes.len(), 2);
+    }
+
+    #[test]
+    fn fechar_uma_aba_de_tras_diz_qual() {
+        let tab = |t: &str, by_page| Tab { target: t.into(), by_page };
+        let names = |all: &[&str]| all.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let start = || Draft {
+            own: names(&["a", "b", "c"]), popups: names(&["pop", "pop2"]), trail: vec![tab("a", false), tab("b", false), tab("pop2", true), tab("visitada", false), tab("pop", true), tab("c", false)], ..Default::default()
+        };
+        let close = |t: &str| Step::from(Action::CloseTab { target: t.into() });
+        let go = |t: &str| Step::from(Action::SwitchTab { target: t.into() });
+        let number = |t: &str| (t == "visitada").then_some(4);
+        let mut d = start();
+        assert!(d.closed("b", number), "a de trás");
+        assert!(!d.closed("pop2", number), "a que o site abriu atrás se fecha sozinha");
+        assert!(!d.closed("antiga", number), "uma por onde a gravação não passou é de quem gravou");
+        assert!(!d.closed("visitada", number), "e a que ela só visitou também");
+        assert!(d.closed("c", number), "a da frente");
+        assert!(d.closed("a", number), "a de trás, com a do site na frente");
+        assert!(!d.closed("pop", number), "não sobrou nenhuma do roteiro para onde voltar");
+        assert_eq!(d.steps, [close("#2"), close(""), go("#p1"), close("#1")]);
+        assert_eq!(serde_json::to_value(&d.steps[1]).unwrap(), json!({"type": "closeTab"}), "a da frente continua gravada como antes");
+        assert_eq!(serde_json::from_value::<Step>(json!({"type": "closeTab"})).unwrap(), d.steps[1]);
+        // A que sobra muda de número, e a que já estava aberta fica com o lugar na janela.
+        let mut d = start();
+        for t in ["pop2", "visitada", "c", "a"] { d.at(t, number(t)); }
+        d.closed("b", number);
+        d.at("c", None);
+        assert!(d.closed("c", number));
+        d.at("pop", None);
+        d.at("visitada", number("visitada"));
+        d.at("pop", None);
+        assert!(d.closed("pop", number), "volta para a que estava antes dela");
+        assert!(d.closed("visitada", number), "a que já estava aberta, na frente, não se fecha ao repetir");
+        assert_eq!(d.steps, [go("#p2"), go("4"), go("#3"), go("#1"), close("#2"), go("#2"), close(""), go("#p1"), go("4"), go("#p1"), go("4"), go("#1")]);
+    }
+
+    #[test]
+    fn a_aba_e_de_quem_a_pediu_por_ultimo() {
+        let mut d = Draft::default();
+        let now = Instant::now();
+        let ago = |s: u64| now.checked_sub(Duration::from_secs(s)).unwrap();
+        assert!(!d.take_link());
+        (d.acted, d.links) = (Some(ago(3)), vec![ago(2), ago(1)]);
+        assert!(d.take_link() && d.take_link() && !d.take_link(), "dois links, duas abas; a seguinte é do clique");
+        (d.acted, d.links) = (Some(ago(1)), vec![ago(2)]);
+        assert!(!d.take_link(), "o site cancelou o link, e a aba é do clique que veio depois");
+        (d.acted, d.links) = (None, vec![ago(11)]);
+        assert!(!d.take_link() && d.links.is_empty(), "um link antigo não vale mais");
     }
 
     #[test]
