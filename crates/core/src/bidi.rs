@@ -14,12 +14,13 @@ use tokio::sync::{mpsc, oneshot};
 const AGENT: &str = include_str!("firefox.js");
 /// Canal por onde a janela do navegador fala com o app. Os das páginas trazem o nome e a aba.
 const AGENT_CHANNEL: &str = "colmeia";
-const EVENTS: [&str; 10] = [
+const EVENTS: [&str; 11] = [
     "browsingContext.contextCreated",
     "browsingContext.contextDestroyed",
     "browsingContext.navigationStarted",
     "browsingContext.navigationCommitted",
     "browsingContext.navigationFailed",
+    "browsingContext.downloadWillBegin",
     "browsingContext.fragmentNavigated",
     "browsingContext.historyUpdated",
     "browsingContext.load",
@@ -89,7 +90,7 @@ struct Tab {
     going: Option<String>,
     /// Endereço que a pessoa pediu para chegar à página atual. `None` se ela veio de um link.
     typed: Option<String>,
-    /// Endereço que está abrindo numa aba em branco, ou que não abriu.
+    /// Endereço que está abrindo numa aba em branco, ou que não abriu. Vazio se era um arquivo para baixar.
     wanted: Option<String>,
     /// Está numa janela privativa.
     private: bool,
@@ -222,6 +223,7 @@ impl Bidi {
                 self.wire.send("browsingContext.reload", json!({"context": sid}), None)?;
                 json!({})
             }
+            "Colmeia.walk" => self.ask("browsingContext.traverseHistory", json!({"context": sid, "delta": p["delta"]})).await?,
             "Page.getNavigationHistory" => {
                 let s = self.state.lock().unwrap();
                 let typed = s.tabs.iter().find(|t| t.id == sid).and_then(|t| t.typed.clone());
@@ -546,6 +548,13 @@ impl Bidi {
                 tab.url = text("url");
                 tab.wanted = None;
                 tab.typed = if asked { Some(text("url")) } else { tab.going.take() };
+                let info = tab.info();
+                drop(s);
+                self.emit("Target.targetInfoChanged", json!({"targetInfo": info}), None);
+            }
+            "browsingContext.downloadWillBegin" => {
+                // A aba fica vazia, e não é para baixar de novo a cada abertura.
+                tab.wanted = tab.wanted.take().map(|_| String::new());
                 let info = tab.info();
                 drop(s);
                 self.emit("Target.targetInfoChanged", json!({"targetInfo": info}), None);

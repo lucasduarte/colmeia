@@ -29,7 +29,7 @@ npm run build
 | Área | Recursos |
 | --- | --- |
 | Motores | Detecta Chrome, Edge, Brave e Chromium; baixa o Firefox (Camoucat), versões do Chrome for Testing e um motor leve, sem janela, para tarefas; aceita outro executável baseado em Chromium |
-| Perfis | Criação em lote ou por planilha; grupos, status, etiquetas, favoritos, filtros e qualquer cor; lembretes; conta com senha e 2FA; senha por perfil; perfil descartável; conjuntos, que abrem vários perfis com um clique, cada janela no seu lugar; lixeira; cookies em JSON, Netscape e `nome=valor` |
+| Perfis | Criação em lote ou por planilha; grupos, status, etiquetas, favoritos e filtros; cada um nasce com uma cor que nenhum outro tem e um avatar gerado, e dá para trocar os dois; lembretes; conta com senha e 2FA; senha por perfil; perfil descartável; conjuntos, que abrem vários perfis com um clique, cada janela no seu lugar; lixeira; cookies em JSON, Netscape e `nome=valor` |
 | Abertura | Reabre as últimas abas; pasta de downloads própria; sem som, sem imagens ou sem janela; opções extras do navegador; bloqueio de anúncios |
 | Proxy | HTTP e SOCKS5 com senha, WireGuard; importação em lista, teste, distribuição entre perfis; endereços que nunca usam proxy; link de troca de IP; aviso quando o país muda; consumo por perfil, site e dia |
 | Identidade | Fuso, idioma e localização pelo proxy ou manuais; WebRTC; CPU, memória, WebGL, canvas, áudio e user agent; identidade aleatória, num perfil ou em vários |
@@ -95,13 +95,20 @@ npm run build
   anúncios do app continua valendo. No Chrome, o app já desliga os 40 MB de modelos de sugestão. Edge e Firefox baixam
   1,5 MB ou menos.
 - **O sincronizador mira no mesmo elemento** em cada janela, mesmo que ele esteja em outro lugar da página. Se a outra
-  janela não tem o elemento, o clique vai para a mesma posição. Uma aba aberta por um link e fechada na principal fecha
+  janela não tem o elemento, o clique vai para a mesma posição. Também se repetem os cliques nos botões do navegador
+  (voltar, recarregar, traduzir), nas extensões, no balão delas e no menu do botão direito. O botão é achado pelo nome ou,
+  em outra língua, pelo lugar; se não existe na outra janela, nada é clicado nela. Copiar, recortar e colar pelo menu
+  ficam só na principal, e o texto colado chega às outras. Ficam de fora o menu de três pontos, a conta, os favoritos, a
+  faixa de abas e, no Firefox, tudo menos voltar, avançar e recarregar. Uma aba aberta por um link e fechada na principal fecha
   sozinha nas outras em uns 10 segundos. Se for uma janela separada, como a de um login, ela fica, o app avisa, e
   **Igualar abas** a fecha.
 - **Agendamentos precisam do app aberto.** Fechar a janela no X o deixa na bandeja, com tudo funcionando; para encerrar,
   use **Sair** no ícone ao lado do relógio. Dá para desligar isso em API e ajustes.
 - **O motor leve não mostra janela** e não carrega extensões. Serve para roteiros,
   agendamentos e perfis em segundo plano. Só os logins vão e voltam; o resto dos dados fica separado.
+- **O avatar, o nome e a cor aparecem no alto da janela do navegador**, ao lado dos botões de minimizar e fechar. É uma
+  plaquinha do app por cima da janela, que os sites não veem e os cliques atravessam. Com muitas abas sobra só o avatar;
+  sem lugar nenhum, ela some. Desliga em API e ajustes.
 - **Um perfil escondido para de desenhar**, como uma janela minimizada, a menos que esteja em **Manter ativas**. O som
   continua; só **Esconder tudo** o corta. Fechado e aberto de novo, ele volta à vista.
 - **O eco automático pode pedir uma recarga** nas páginas que já estavam abertas quando ele foi ligado.

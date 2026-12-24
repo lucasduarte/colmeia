@@ -68,7 +68,7 @@ async fn identity(engine: &str) {
     // Só páginas seguras recebem a posição, e este endereço conta como seguro.
     let sid = s.active_page().await.unwrap().session_id;
     s.cdp.call("Page.navigate", json!({"url": format!("http://127.0.0.1:{}/", e.port)}), Some(&sid)).await.unwrap();
-    until(&s, "location.host!=='site.test' && document.readyState==='complete'").await;
+    until(&s, &format!("location.host==='127.0.0.1:{}' && document.readyState==='complete'", e.port)).await;
     let at = js(&s, "new Promise(r=>{navigator.geolocation.getCurrentPosition(p=>r([p.coords.latitude,p.coords.longitude]),e=>r(e.message));setTimeout(()=>r('sem resposta'),6000)})").await;
     assert_eq!(at, json!([35.6, 139.7]));
     s.cdp.call("Page.navigate", json!({"url": "http://site.test/inicio"}), Some(&sid)).await.unwrap();

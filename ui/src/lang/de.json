@@ -1480,5 +1480,12 @@
  "Próxima##link do site": "Weiter",
  "Marcado para {when}, todo dia.": "Geplant für {when}, Wiederholung täglich.",
  "Normal##lista": "Normal",
- "Nome da variável": "Name der Variablen"
+ "Nome da variável": "Name der Variablen",
+ "Nas páginas, nos botões do navegador e nas extensões": "Auf Seiten, Browser-Schaltflächen und Erweiterungen",
+ "Automática: uma diferente para cada um": "Automatisch: für jedes eine andere",
+ "Automática: diferente das outras": "Automatisch: anders als die übrigen",
+ "Avatar": "Avatar",
+ "Gerar outro": "Neu erzeugen",
+ "Mostrar o perfil na janela do navegador": "Profil im Browserfenster anzeigen",
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "Avatar, Name und Farbe stehen oben im Fenster, neben den Schaltflächen zum Minimieren und Schließen. Websites sehen sie nicht."
 }

@@ -6,7 +6,7 @@ mod common;
 use colmeia_core::{app::{Locked, OpenWith}, automation::RunBy, blocklist, layout, model::*, session::{FocusBy, Session}, sync::TextMode};
 use common::*;
 use serde_json::{json, Value};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 fn with_password(p: &str) -> OpenWith {
     OpenWith { password: Some(p.into()), ..Default::default() }
@@ -3117,6 +3117,46 @@ async fn abertura_que_falha_guarda_as_abas() {
     e.app.close_all().await;
 }
 
+/// Com a conexão lenta, o perfil pode ser fechado antes de uma aba carregar. Ela volta na próxima abertura.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn aba_que_nao_carregou_volta_depois() {
+    let e = env().await;
+    let url = |x: &str| format!("http://127.0.0.1:{}/{x}", e.port);
+    for pause in [0, 20, 60, 150, 400] {
+        let p = e.app.create_profiles(Profile { start_urls: vec![url(""), url("lento?2"), url("lento?3")], reopen_tabs: true, ..elsewhere("Lenta") }, 1).unwrap().remove(0);
+        let s = e.app.open(&p.id, OpenWith::default()).await.unwrap();
+        wait("as três abas", || s.pages().len() == 3).await;
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+        let at = s.pages().iter().map(|p| p.url.clone()).collect::<Vec<_>>();
+        e.app.close_all().await;
+        let s = e.app.open(&p.id, OpenWith::default()).await.unwrap();
+        println!("{}: depois de {pause} ms, {at:?}", motor());
+        wait("as três de volta", || s.pages().len() == 3 && s.pages().iter().filter(|p| p.url.contains("/lento?")).count() == 2).await;
+        e.app.close_all().await;
+    }
+}
+
+/// Uma aba que só baixou um arquivo ficou vazia: lembrada, baixaria tudo de novo a cada abertura.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn aba_que_baixou_um_arquivo_nao_volta() {
+    let e = env().await;
+    let url = |x: &str| format!("http://127.0.0.1:{}/{x}", e.port);
+    let p = e.app.create_profiles(Profile { start_urls: vec![url(""), url("arquivo")], reopen_tabs: true, ..elsewhere("Arquivo") }, 1).unwrap().remove(0);
+    let dir = e.app.store.profile_dir(&p.id).join("downloads");
+    let files = || std::fs::read_dir(&dir).map(|r| r.flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    e.app.open(&p.id, OpenWith::default()).await.unwrap();
+    wait("o arquivo", || std::fs::read(dir.join("nota.bin")).is_ok_and(|t| t == b"nota")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.app.close_all().await;
+    let s = e.app.open(&p.id, OpenWith::default()).await.unwrap();
+    wait("a página de volta", || s.pages().iter().any(|p| p.url == url(""))).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!((files(), s.pages().len()), (vec!["nota.bin".to_string()], 1), "{:?}", s.pages().iter().map(|p| &p.url).collect::<Vec<_>>());
+    e.app.close_all().await;
+}
+
 /// Um perfil descartável que fecha com os primeiros sites carregando não deixa nada. Um que nem chegou a abrir um site fica como estava.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
@@ -3165,6 +3205,438 @@ async fn descartavel_fechado_ao_abrir_nao_deixa_nada() {
 async fn extensions_on(s: &Session) -> usize {
     let all = s.cdp.call("Extensions.getExtensions", json!({}), None).await.unwrap();
     all["extensions"].as_array().unwrap().iter().filter(|x| x["enabled"] != false).count()
+}
+
+/// O que a extensão "Carteira" mostra ao clicar no ícone dela.
+const WALLET: &str = "<!doctype html><meta charset=utf-8><body style='width:280px;height:200px'><input id=senha placeholder=Senha><button id=entrar>Entrar</button><button id=painel>Painel</button><p id=diz></p><script src=p.js></script>";
+
+/// Clica na barra da principal como a pessoa: o app só vê o ponto da tela. `leave`: os balões abertos se fecham antes.
+async fn click_bar(e: &Env, main: isize, class: &str, named: &str, leave: bool) {
+    use colmeia_core::bar;
+    let mut at = vec![];
+    for _ in 0..60 {
+        // Logo depois de abrir, os botões ainda andam na barra.
+        let mut now = bar::buttons_of(main, class);
+        now.retain(|b| b.0.contains(named) && b.0 != "Close this view");
+        now.sort_by_key(|b| b.1);
+        if !now.is_empty() && now == at { break; }
+        at = now;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    // O Chrome guarda no balão outro "Fechar", que não aparece, à esquerda do que se vê.
+    let (name, x, y) = if named == "Close" { at.last() } else { at.first() }.unwrap_or_else(|| panic!("a principal não mostra {class}")).clone();
+    println!("{}: {class} {name:?} em {x},{y}", motor());
+    // O menu de outra janela pode estar por cima.
+    for b in bar::bubbles(main) {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+        let _ = unsafe { SetWindowPos(HWND(b as _), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+    e.app.follow_click(x, y, move || bar::click_at(x, y, leave)).await.unwrap();
+}
+
+/// O Edge guarda as extensões no menu delas: são dois cliques, e o segundo é num balão.
+async fn click_extension(e: &Env, main: isize, name: &str, leave: bool) {
+    if motor() != "edge" { return click_bar(e, main, "ToolbarActionView", name, leave).await; }
+    click_bar(e, main, "ExtensionsHubButton", "", leave).await;
+    click_bar(e, main, "ExtensionsMenuButton", name, leave).await;
+}
+
+/// Põe no app uma extensão com esta ação, e este código no fundo dela.
+fn install_action(e: &Env, name: &str, action: Value, code: &str) -> String {
+    let dir = e.dir.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), json!({"manifest_version": 3, "name": name, "version": "1.0", "action": action, "permissions": ["storage"], "background": {"service_worker": "f.js"}}).to_string()).unwrap();
+    std::fs::write(dir.join("f.js"), code).unwrap();
+    colmeia_core::extensions::install_from_path(&e.app.store, &dir).unwrap().id
+}
+
+/// O fim do endereço de cada aba.
+fn paths(s: &Session) -> Vec<String> {
+    s.pages().iter().map(|p| p.url.rsplit('/').next().unwrap_or("").to_string()).collect()
+}
+
+/// Os cliques na barra do navegador e nas extensões não chegam a página nenhuma, e mesmo assim são repetidos: em cada janela o
+/// botão está em outro lugar e escrito em outra língua.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn cliques_na_barra_sao_repetidos() {
+    use axum::{extract::Request, response::Html, Router};
+    use colmeia_core::bar;
+    let e = env().await;
+    let text = "Este é um texto comprido em português, escrito para o navegador perceber a língua da página e oferecer a tradução. A padaria da esquina abre cedo, e o cheiro do pão quente atravessa a rua inteira. ".repeat(12);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port());
+    let page = move |req: Request| { let html = format!("<!doctype html><html lang=pt><title>{}</title><p>{text}</p><button id=b onclick='this.textContent=1+(+this.textContent||0)'>0</button>", req.uri().path()); async { Html(html) } };
+    tokio::spawn(async move { axum::serve(l, Router::new().fallback(page)).await.unwrap() });
+
+    let (dir, code) = (e.dir.join("Carteira"), format!("entrar.onclick=()=>diz.textContent='entrou '+senha.value;painel.onclick=()=>chrome.tabs.create({{url:'{home}painel'}})"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.html"), WALLET).unwrap();
+    std::fs::write(dir.join("p.js"), code).unwrap();
+    let extensions = [
+        install_action(&e, "Carteira", json!({"default_popup": "p.html"}), ""),
+        install_action(&e, "Direta", json!({}), &format!("chrome.action.onClicked.addListener(()=>chrome.tabs.create({{url:'{home}direta'}}))")),
+        install_action(&e, "Tesoura", json!({}), "chrome.action.onClicked.addListener(t=>chrome.tabs.remove(t.id))"),
+    ];
+    let mut ids = vec![];
+    for (name, lang) in [("Principal", "en-US"), ("Alemã", "de-DE"), ("Portuguesa", "ja-JP")] {
+        let fingerprint = Fingerprint { language_source: Source::Custom, languages: vec![lang.into()], ..Default::default() };
+        ids.push(e.app.create_profiles(Profile { extension_ids: extensions.to_vec(), start_urls: vec![home.clone()], fingerprint, ..profile(&motor(), name) }, 1).unwrap().remove(0).id);
+    }
+    e.app.open_many(&ids, Some(layout::Arrange::default()), OpenWith::default()).await.unwrap();
+    let s: Vec<Arc<Session>> = ids.iter().map(|id| e.app.session(id).unwrap()).collect();
+    for x in &s { until(x, "document.readyState==='complete' && !!document.querySelector('#b')").await; }
+    // O navegador pode desligar uma extensão logo depois de abrir, e o app a liga de novo: isso fecharia o balão dela.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    e.app.start_sync(&ids[0], &ids).await.unwrap();
+    let w: Vec<isize> = s.iter().map(|x| x.window().unwrap()).collect();
+    let main = w[0];
+    if motor() == "chrome" {
+        // O convite para entrar na conta se recolhe sozinho uns segundos depois e leva os ícones junto.
+        let place = || bar::buttons_of(main, "ToolbarActionView").iter().map(|b| b.1).max();
+        let first = place();
+        for _ in 0..60 { if place() != first { break; } tokio::time::sleep(Duration::from_millis(250)).await; }
+    }
+
+    let open = || w.iter().map(|w| bar::bubbles(*w).len()).collect::<Vec<_>>();
+    // Só os da extensão: numa página em outra língua, o da tradução também se abre.
+    let wallets = async || {
+        let mut n = vec![];
+        for x in &s {
+            let all = x.cdp.call("Target.getTargets", json!({"filter": [{"type": "page"}]}), None).await.unwrap();
+            n.push(all["targetInfos"].as_array().unwrap().iter().filter(|t| t["url"].as_str().unwrap().ends_with("/p.html")).count());
+        }
+        n
+    };
+    // Com o balão dela aberto, o clique no ícone só o fecha.
+    let click = async |class: &str, named: &str| { let leave = wallets().await[0] == 0; click_bar(&e, main, class, named, leave).await };
+    let click_extension = async |name: &str| { let leave = wallets().await[0] == 0; click_extension(&e, main, name, leave).await };
+    let words = |class: &str| w.iter().map(|w| bar::buttons_of(*w, class).into_iter().map(|b| b.0).collect::<Vec<_>>()).collect::<Vec<_>>();
+    println!("extensões: {:?}", words("ToolbarActionView"));
+    let settle = async |n: usize, what: &str| {
+        let mut now = vec![];
+        for _ in 0..120 { now = wallets().await; if now.iter().all(|x| *x == n) { return; } tokio::time::sleep(Duration::from_millis(100)).await; }
+        panic!("{what}: {now:?}, balões {:?}", open());
+    };
+    // Um ponto da página da principal.
+    let mut r = Default::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(windows::Win32::Foundation::HWND(main as _), &mut r).unwrap() };
+    let (x, y) = (r.left + 60, r.bottom - 60);
+    // O balão da extensão abre em todas, e o que se faz nele também é repetido.
+    click_extension("Carteira").await;
+    let mut seen = vec![];
+    for _ in 0..80 { seen.push((wallets().await, open(), s[0].popups().len())); if !s[0].popups().is_empty() { break; } tokio::time::sleep(Duration::from_millis(50)).await; }
+    seen.dedup();
+    assert!(!s[0].popups().is_empty(), "o balão na principal: {seen:?}");
+    let sid = s[0].popups()[0].session_id.clone();
+    let inside = async |x: &Session, js: &str| match x.popups().first() { Some(p) => x.cdp.eval(&p.session_id, js).await.unwrap_or_default(), None => Value::Null };
+    let push = async |selector: &str| {
+        let at = s[0].cdp.eval(&sid, &format!("(r=>[r.x+r.width/2,r.y+r.height/2])({selector}.getBoundingClientRect())")).await.unwrap();
+        for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            s[0].cdp.call("Input.dispatchMouseEvent", json!({"type": t, "x": at[0], "y": at[1], "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1}), Some(&sid)).await.unwrap();
+        }
+    };
+    for _ in 0..100 { if s[0].cdp.eval(&sid, "document.readyState==='complete' && !!painel.onclick").await.is_ok_and(|v| v == true) { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    push("senha").await;
+    colmeia_core::sync::type_slowly(&s[0], &sid, "segredo", 20).await.unwrap();
+    push("entrar").await;
+    for (i, x) in s.iter().enumerate() {
+        let mut said = Value::Null;
+        for _ in 0..60 { said = inside(x, "diz.textContent").await; if said == "entrou segredo" { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+        assert_eq!(said, "entrou segredo", "janela {i}, balões {:?}", open());
+    }
+    // A aba que a extensão abre nasce uma vez só em cada uma.
+    push("painel").await;
+    for x in &s { wait("o painel em cada janela", || paths(x).len() > 1).await; }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(paths(x), ["", "painel"], "janela {i}"); }
+    // Trocar de aba fecha o balão da principal, como num navegador comum. Nas outras ele ganha um tempo para terminar.
+    settle(0, "depois do painel").await;
+
+    // Clicar fora fecha o balão, na principal e nas outras.
+    click_extension("Carteira").await;
+    settle(1, "abrir").await;
+    e.app.follow_click(x, y, || {}).await.unwrap();
+    settle(0, "depois de clicar na página").await;
+    // Clicar duas vezes no ícone abre e fecha.
+    if motor() != "edge" {
+        click_extension("Carteira").await;
+        settle(1, "abrir").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        click_extension("Carteira").await;
+        settle(0, "depois do segundo clique no ícone").await;
+    }
+    // A que não tem balão age direto, e a aba dela também não se repete.
+    click_extension("Direta").await;
+    for x in &s { wait("a aba da outra extensão", || paths(x).len() > 2).await; }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(paths(x), ["", "painel", "direta"], "janela {i}"); }
+
+    // Nem a que ela fecha: cada janela fecha a sua, e só ela.
+    click_extension("Tesoura").await;
+    for x in &s { wait("a aba da extensão fechar", || paths(x).len() < 3).await; }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(paths(x), ["", "painel"], "janela {i}"); }
+
+    // A tradução, escrita em outra língua em cada janela.
+    println!("na barra: {:?}, balões {:?}", words("PageActionView"), open());
+    // O que há no balão da tradução: no Edge é uma lista de línguas.
+    let choice = if motor() == "edge" { "Combobox" } else { "TabbedPaneTab" };
+    let shown = || words(choice).iter().all(|w| !w.is_empty());
+    let hidden = || words(choice).iter().all(|w| w.is_empty());
+    for x in &w { bar::fold_all(*x); }
+    wait("nenhum balão de tradução", &hidden).await;
+    click("PageActionView", "Trans").await;
+    wait("o balão de tradução em cada janela", &shown).await;
+    println!("no balão: {:?}", words(choice));
+    // E o que se clica dentro dele.
+    click("ImageButton", "Close").await;
+    wait("o balão de tradução fechar pelo botão dele", &hidden).await;
+
+    // O menu que o botão direito abre na página também é do navegador.
+    let right_click = async || {
+        let at = js(&s[0], "(r=>[r.x+r.width/2,r.y+r.height/2])(b.getBoundingClientRect())").await;
+        let page = s[0].active_page().await.unwrap();
+        for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            s[0].cdp.send("Input.dispatchMouseEvent", json!({"type": t, "x": at[0], "y": at[1], "button": if t == "mouseMoved" { "none" } else { "right" }, "clickCount": 1}), Some(&page.session_id)).unwrap();
+        }
+        wait("o menu da página em cada janela", || words("MenuItemView").iter().all(|w| !w.is_empty())).await;
+    };
+    let no_menu = || words("MenuItemView").iter().all(|w| w.is_empty());
+    for x in &s { js(x, "window.minha=1").await; }
+    right_click().await;
+    println!("menu da página: {:?}", words("MenuItemView"));
+    click("MenuItemView", if motor() == "edge" { "Refresh" } else { "Reload" }).await;
+    for x in &s { until(x, "window.minha===undefined && document.readyState==='complete'").await; }
+    wait("os menus fecharem", &no_menu).await;
+    // Fechado sem escolher nada, o das outras também se fecha.
+    right_click().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    bar::fold_all(main);
+    wait("os menus das outras fecharem", &no_menu).await;
+
+    // Um item que abre outra aba já a abre em cada janela: nenhuma ganha uma a mais.
+    right_click().await;
+    click("MenuItemView", "View page source").await;
+    for x in &s { wait("o código da página em cada janela", || paths(x).len() == 3).await; }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(paths(x).len(), 3, "janela {i}: {:?}", paths(x)); }
+    let source = s[0].pages().into_iter().find(|p| p.url.starts_with("view-source:")).unwrap();
+    s[0].close_tab(&source).await.unwrap();
+    for x in &s { wait("o código da página fechar", || paths(x) == ["", "painel"]).await; }
+
+    // Voltar pelo menu: uma vez só, embora a página tenha vindo de um endereço digitado.
+    for page in ["zero", "meio", "fim"] {
+        e.app.navigate(&ids, &format!("{home}{page}"), false).await.unwrap();
+        for x in &s { until(x, &format!("location.pathname==='/{page}' && document.readyState==='complete'")).await; }
+    }
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    right_click().await;
+    click("MenuItemView", "Back").await;
+    for x in &s { until(x, "location.pathname==='/meio' && document.readyState==='complete'").await; js(x, "window.minha=1").await; }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(js(x, "[location.pathname, window.minha]").await, json!(["/meio", 1]), "janela {i}"); }
+
+    // Voltar pela barra: a página volta em todas, uma vez só.
+    for page in ["um", "dois"] {
+        e.app.navigate(&ids, &format!("{home}{page}"), false).await.unwrap();
+        for x in &s { until(x, &format!("location.pathname==='/{page}' && document.readyState==='complete'")).await; }
+    }
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    click("BackForwardButton", "Back").await;
+    for x in &s { until(x, "location.pathname==='/um' && document.readyState==='complete'").await; js(x, "window.minha=1").await; }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (i, x) in s.iter().enumerate() { assert_eq!(js(x, "[location.pathname, window.minha]").await, json!(["/um", 1]), "janela {i}"); }
+    click("ReloadButton", "").await;
+    for x in &s { until(x, "window.minha===undefined && document.readyState==='complete'").await; }
+    // O endereço digitado logo depois ainda vale, e voltar também se repete com os cliques desligados.
+    e.app.navigate(&ids[..1], &format!("{home}tres"), false).await.unwrap();
+    for x in &s { until(x, "location.pathname==='/tres' && document.readyState==='complete'").await; }
+    let set = |mouse: bool| e.app.save_settings(Settings { sync: SyncOptions { mouse, ..Default::default() }, ..e.app.store.settings().unwrap() });
+    set(false).await.unwrap();
+    click("BackForwardButton", "Back").await;
+    for x in &s { until(x, "location.pathname==='/um' && document.readyState==='complete'").await; }
+    set(true).await.unwrap();
+
+    // Em pausa, o clique fica só na principal.
+    click_extension("Carteira").await;
+    settle(1, "abrir").await;
+    e.app.pause_sync(Some(true)).await;
+    e.app.follow_click(x, y, || {}).await.unwrap();
+    for _ in 0..50 { if wallets().await[0] == 0 { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(wallets().await, [0, 1, 1], "em pausa, só a principal muda");
+    e.app.pause_sync(Some(false)).await;
+    e.app.stop_sync().await;
+    for x in &s {
+        let all = x.cdp.call("Target.getTargets", json!({"filter": [{"type": "page"}]}), None).await.unwrap();
+        assert!(all["targetInfos"].as_array().unwrap().iter().all(|t| !t["url"].as_str().unwrap().ends_with("/p.html") || t["attached"] == false), "{all}");
+    }
+}
+
+/// Uma janela sem a extensão e outra de outro motor não têm o que apertar: as abas delas continuam as da principal, e voltar funciona.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn cliques_na_barra_com_janelas_diferentes() {
+    use axum::{extract::Request, response::Html, Router};
+    let e = env().await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port());
+    let page = |req: Request| { let html = format!("<!doctype html><html lang=en><title>{0}</title><p>{0}</p>", req.uri().path()); async { Html(html) } };
+    tokio::spawn(async move { axum::serve(l, Router::new().fallback(page)).await.unwrap() });
+    let direct = install_action(&e, "Direta", json!({}), &format!("chrome.action.onClicked.addListener(()=>chrome.tabs.create({{url:'{home}direta'}}))"));
+    let mut ids = vec![];
+    let account = install_action(&e, "Conta", json!({}), "chrome.action.onClicked.addListener(()=>chrome.tabs.create({url:'conta.html'}))");
+    std::fs::write(e.app.store.extension_dir(&account).join("conta.html"), "<title>Conta</title>").unwrap();
+    for (engine, extension_ids) in [(motor(), vec![direct, account]), (motor(), vec![]), ("firefox".to_string(), vec![])] {
+        ids.push(e.app.create_profiles(Profile { extension_ids, start_urls: vec![home.clone()], ..profile(&engine, &engine) }, 1).unwrap().remove(0).id);
+    }
+    e.app.open_many(&ids, Some(layout::Arrange::default()), OpenWith::default()).await.unwrap();
+    let s: Vec<Arc<Session>> = ids.iter().map(|id| e.app.session(id).unwrap()).collect();
+    for x in &s { until(x, "document.readyState==='complete' && !!document.querySelector('p')").await; }
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    e.app.start_sync(&ids[0], &ids).await.unwrap();
+    let main = s[0].window().unwrap();
+    click_extension(&e, main, "Direta", true).await;
+    for x in &s { wait("uma aba a mais em cada janela", || x.pages().len() == 2).await; }
+    assert_eq!(paths(&s[0]), ["", "direta"]);
+    let page = s[0].pages().remove(1);
+    s[0].close_tab(&page).await.unwrap();
+    for x in &s { wait("a aba fechar em cada janela", || paths(x) == [""]).await; }
+    // Onde a extensão não está, uma aba vazia guarda o lugar da página dela, e sai junto.
+    click_extension(&e, main, "Conta", true).await;
+    for x in &s { wait("o lugar da página da extensão", || x.pages().len() == 2).await; }
+    assert_eq!(paths(&s[0]), ["", "conta.html"]);
+    let page = s[0].pages().remove(1);
+    s[0].close_tab(&page).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    for x in &s { wait("a aba vazia sair", || paths(x) == [""]).await; }
+    for page in ["um", "dois"] {
+        e.app.navigate(&ids, &format!("{home}{page}"), false).await.unwrap();
+        for x in &s { until(x, &format!("location.pathname==='/{page}' && document.readyState==='complete'")).await; }
+    }
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    for (button, page) in [("Back", "um"), ("Forward", "dois")] {
+        click_bar(&e, main, "BackForwardButton", button, true).await;
+        for x in &s { until(x, &format!("location.pathname==='/{page}' && document.readyState==='complete'")).await; }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        for (i, x) in s.iter().enumerate() { assert_eq!(js(x, "location.pathname").await, json!(format!("/{page}")), "janela {i}"); }
+    }
+    for x in &s { js(x, "window.minha=1").await; }
+    click_bar(&e, main, "ReloadButton", "", true).await;
+    for x in &s { until(x, "window.minha===undefined && document.readyState==='complete'").await; }
+}
+
+/// Voltar, recarregar e as extensões agem na aba que está à frente, que em cada janela pode ser outra; e o menu do botão direito
+/// dentro de um balão se fecha sem levar o balão junto.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "abre navegadores de verdade"]
+async fn cliques_na_barra_agem_na_aba_certa() {
+    use axum::{extract::Request, response::Html, Router};
+    use colmeia_core::bar;
+    let e = env().await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port());
+    // A imagem de `/presa` nunca chega: a página continua carregando.
+    let page = |req: Request| async move {
+        let path = req.uri().path().to_string();
+        if path == "/nunca" { tokio::time::sleep(Duration::from_secs(120)).await; }
+        Html(format!("<!doctype html><html lang=en><title>{path}</title><p>{path}</p>{}", if path == "/presa" { "<img src=nunca>" } else { "" }))
+    };
+    tokio::spawn(async move { axum::serve(l, Router::new().fallback(page)).await.unwrap() });
+    // O balão mostra uma página em cada janela, como o de uma carteira com e sem conta.
+    let dir = e.dir.join("Carteira");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.html"), "<!doctype html><body style='width:280px;height:200px'><script src=i.js></script>").unwrap();
+    std::fs::write(dir.join("i.js"), "location.replace(navigator.language.startsWith('en')?'conta.html':'nova.html')").unwrap();
+    for page in ["conta", "nova"] { std::fs::write(dir.join(format!("{page}.html")), WALLET).unwrap(); }
+    std::fs::write(dir.join("p.js"), "entrar.onclick=()=>diz.textContent='entrou '+senha.value").unwrap();
+    let extensions = [
+        install_action(&e, "Carteira", json!({"default_popup": "p.html"}), ""),
+        install_action(&e, "Tesoura", json!({}), "chrome.action.onClicked.addListener(t=>chrome.tabs.remove(t.id))"),
+    ];
+    let mut ids = vec![];
+    for (name, lang) in [("Principal", "en-US"), ("Alemã", "de-DE")] {
+        let fingerprint = Fingerprint { language_source: Source::Custom, languages: vec![lang.into()], ..Default::default() };
+        ids.push(e.app.create_profiles(Profile { extension_ids: extensions.to_vec(), start_urls: vec![home.clone(), format!("{home}b")], fingerprint, ..profile(&motor(), name) }, 1).unwrap().remove(0).id);
+    }
+    e.app.open_many(&ids, Some(layout::Arrange::default()), OpenWith::default()).await.unwrap();
+    let s: Vec<Arc<Session>> = ids.iter().map(|id| e.app.session(id).unwrap()).collect();
+    for x in &s { wait("as duas abas", || paths(x) == ["", "b"]).await; }
+    tokio::time::sleep(Duration::from_secs(if motor() == "chrome" { 22 } else { 7 })).await;
+    let main = s[0].window().unwrap();
+    let front = async |x: &Session, i: usize| { x.cdp.call("Target.activateTarget", json!({"targetId": x.pages()[i].target_id}), None).await.unwrap(); };
+    let eval = async |x: &Session, i: usize, js: &str| x.cdp.eval(&x.pages()[i].session_id, js).await.unwrap_or_default();
+    let becomes = async |i: usize, tab: usize, js: &str| {
+        for _ in 0..80 { if eval(&s[i], tab, js).await == true { return; } tokio::time::sleep(Duration::from_millis(100)).await; }
+        panic!("janela {i}, aba {tab}: {js}");
+    };
+    front(&s[0], 1).await;
+    front(&s[1], 0).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    e.app.start_sync(&ids[0], &ids).await.unwrap();
+
+    // Recarregar a segunda aba da principal recarrega a segunda das outras, e não a que elas mostram.
+    for x in &s { for i in 0..2 { eval(x, i, "window.minha=1").await; } }
+    click_bar(&e, main, "ReloadButton", "", true).await;
+    for i in 0..2 { becomes(i, 1, "window.minha===undefined && document.readyState==='complete'").await; }
+    for (i, x) in s.iter().enumerate() { assert_eq!(eval(x, 0, "window.minha").await, 1, "janela {i}"); }
+
+    // Com a página da outra ainda carregando, recarregar é recarregar, e não parar.
+    eval(&s[1], 1, "location.href='/presa'").await;
+    becomes(1, 1, "location.pathname==='/presa' && !!document.querySelector('img') && (window.minha=1)===1").await;
+    click_bar(&e, main, "ReloadButton", "", true).await;
+    becomes(1, 1, "window.minha===undefined && !!document.querySelector('img')").await;
+    // E parar é parar: a que já tinha terminado não recarrega.
+    eval(&s[1], 1, "location.href='/pronta'").await;
+    eval(&s[0], 1, "location.href='/presa'").await;
+    becomes(1, 1, "location.pathname==='/pronta' && document.readyState==='complete' && (window.minha=1)===1").await;
+    becomes(0, 1, "location.pathname==='/presa' && !!document.querySelector('img') && document.readyState==='interactive'").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    click_bar(&e, main, "ReloadButton", "", true).await;
+    becomes(0, 1, "document.readyState==='complete'").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(eval(&s[1], 1, "[location.pathname, window.minha]").await, json!(["/pronta", 1]));
+
+    // O balão com outra página não atrasa o que se faz nele.
+    click_extension(&e, main, "Carteira", true).await;
+    wait("o balão na principal", || !s[0].popups().is_empty()).await;
+    let sid = s[0].popups()[0].session_id.clone();
+    for _ in 0..80 { if s[0].cdp.eval(&sid, "document.readyState==='complete' && !!window.entrar?.onclick").await.is_ok_and(|v| v == true) { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let mouse = async |kind: &str, button: &str, at: &Value| { s[0].cdp.call("Input.dispatchMouseEvent", json!({"type": kind, "x": at[0], "y": at[1], "button": button, "clickCount": 1}), Some(&sid)).await.unwrap(); };
+    let place = async |what: &str| s[0].cdp.eval(&sid, &format!("(r=>[r.x+r.width/2,r.y+r.height/2])({what}.getBoundingClientRect())")).await.unwrap();
+    let field = place("senha").await;
+    for t in ["mousePressed", "mouseReleased"] { mouse(t, "left", &field).await; }
+    colmeia_core::sync::type_slowly(&s[0], &sid, "segredo", 20).await.unwrap();
+    for i in 0..40 { mouse("mouseMoved", "none", &json!([20 + i * 5, 120])).await; tokio::time::sleep(Duration::from_millis(45)).await; }
+    let at = place("entrar").await;
+    for t in ["mousePressed", "mouseReleased"] { mouse(t, "left", &at).await; }
+    let started = std::time::Instant::now();
+    let said = async |x: &Session| match x.popups().first() { Some(p) => x.cdp.eval(&p.session_id, "location.pathname+' '+window.diz?.textContent").await.unwrap_or_default(), None => Value::Null };
+    for _ in 0..80 { if said(&s[1]).await == "/nova.html entrou segredo" { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+    assert_eq!((said(&s[0]).await, said(&s[1]).await), (json!("/conta.html entrou segredo"), json!("/nova.html entrou segredo")));
+    println!("no balão com outra página: {:?}", started.elapsed());
+
+    // O menu do botão direito, dentro do balão: fechado sem escolher nada, só ele se fecha.
+    let w: Vec<isize> = s.iter().map(|x| x.window().unwrap()).collect();
+    let menus = || w.iter().map(|w| bar::buttons_of(*w, "MenuItemView").len()).collect::<Vec<_>>();
+    for t in ["mousePressed", "mouseReleased"] { s[0].cdp.send("Input.dispatchMouseEvent", json!({"type": t, "x": field[0], "y": field[1], "button": "right", "clickCount": 1}), Some(&sid)).unwrap(); }
+    wait("o menu em cada janela", || menus().iter().all(|n| *n > 0)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    bar::fold(main, &[]);
+    wait("os menus fecharem", || menus().iter().all(|n| *n == 0)).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!((said(&s[0]).await, said(&s[1]).await), (json!("/conta.html entrou segredo"), json!("/nova.html entrou segredo")), "os balões continuam abertos");
+    bar::fold_all(main);
+    wait("o balão da outra fechar", || w.iter().all(|w| bar::bubbles(*w).is_empty())).await;
+
+    // A extensão que fecha a aba em uso fecha a mesma nas outras.
+    front(&s[1], 0).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    click_extension(&e, main, "Tesoura", true).await;
+    for x in &s { wait("a segunda aba fechar", || paths(x) == [""]).await; }
 }
 
 /// Uma extensão pode abrir uma página assim que entra, e o site dela também só pode ver a identidade do perfil.
@@ -3240,4 +3712,126 @@ async fn motor_com_numeracao_propria() {
         e.app.close_all().await;
     }
     assert!(seen.iter().all(|x| *x == seen[0]) && !seen[0].to_string().contains("Chrome/7."), "{seen:#?}");
+}
+
+#[tokio::test]
+async fn cada_perfil_novo_tem_cor_e_avatar_so_dele() {
+    let e = env().await;
+    let blank = |n: &str| Profile { color: String::new(), ..profile("brave", n) };
+    // Pela tela, pela API e por planilha ao mesmo tempo.
+    let many = ["Um", "Dois", "Três"].map(|n| { let (app, p) = (e.app.clone(), blank(n)); tokio::task::spawn_blocking(move || app.create_profiles(p, 5).unwrap()) });
+    futures_util::future::join_all(many).await.into_iter().for_each(|r| { r.unwrap(); });
+    let all = || e.app.store.all_profiles().unwrap();
+    let colors = || all().into_iter().map(|p| p.color).collect::<HashSet<_>>();
+    assert_eq!((all().len(), colors().len(), all().iter().map(|p| p.avatar).collect::<HashSet<_>>().len()), (15, 15, 15));
+    // Uma cor escolhida vale para todos os criados com ela, e as próximas continuam diferentes.
+    let red = e.app.create_profiles(Profile { color: "#ff0000".into(), ..blank("Vermelho") }, 2).unwrap();
+    assert!(red.iter().all(|p| p.color == "#ff0000") && red[0].avatar != red[1].avatar);
+    // Pedir outra sempre muda, e não repete a de ninguém.
+    let ids: Vec<String> = red.iter().map(|p| p.id.clone()).collect();
+    for _ in 0..3 {
+        let before = colors();
+        e.app.recolor(&ids).unwrap();
+        let now: HashSet<String> = ids.iter().map(|id| e.app.store.profile(id).unwrap().color).collect();
+        assert!(now.len() == 2 && now.is_disjoint(&before), "{now:?} {before:?}");
+    }
+    let looks: HashSet<u32> = all().iter().map(|p| p.avatar).collect();
+    assert!(!looks.contains(&e.app.new_avatar().unwrap()));
+    // Pela API pode vir qualquer texto.
+    let paint = |c: &str| e.app.patch_profiles(&ids, json!({"color": c}).as_object().unwrap());
+    assert!(paint("red").is_err() && paint("").is_err() && paint("#12ab9f").is_ok());
+    assert!(e.app.create_profiles(Profile { color: "red".into(), ..blank("x") }, 1).is_err());
+}
+
+/// As plaquinhas à vista logo acima desta janela, com o lugar de cada uma.
+fn plates_on(window: isize) -> Vec<(isize, windows::Win32::Foundation::RECT)> {
+    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+    let (mut found, mut last) = (vec![], None);
+    let mut r = RECT::default();
+    // SAFETY: só consulta as janelas.
+    unsafe {
+        let _ = GetWindowRect(HWND(window as _), &mut r);
+        while let Ok(h) = FindWindowExW(None, last, colmeia_core::plate::CLASS, None) {
+            let mut at = RECT::default();
+            let mine = GetWindow(h, GW_HWNDNEXT).is_ok_and(|x| x.0 as isize == window);
+            if mine && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut at).is_ok() && at.left >= r.left && at.right <= r.right && at.top >= r.top && at.bottom <= r.bottom {
+                found.push((h.0 as isize, at));
+            }
+            last = Some(h);
+        }
+    }
+    found
+}
+
+/// O nome, a cor e o avatar ficam no alto de cada janela, só no espaço livre da barra de título.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn plaquinha_com_o_nome_do_perfil() {
+    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+    let e = env().await;
+    let ids: Vec<String> = ["Azul", "Café 東京"].map(|n| e.app.create_profiles(Profile { color: String::new(), ..profile(&motor(), n) }, 1).unwrap().remove(0).id).into();
+    let of = |id: &str| e.app.store.profile(id).unwrap();
+    assert!(of(&ids[0]).color != of(&ids[1]).color && of(&ids[0]).avatar != of(&ids[1]).avatar);
+    assert!(e.app.open_many(&ids, None, Default::default()).await.unwrap().iter().all(|o| o.ok));
+    e.app.arrange(&ids, &colmeia_core::layout::Arrange { gap: 8, ..Default::default() }).await.unwrap();
+    let s: Vec<_> = ids.iter().map(|id| e.app.session(id).unwrap()).collect();
+    let w: Vec<isize> = s.iter().map(|s| s.window().unwrap()).collect();
+    let one = |w: isize| plates_on(w).first().copied();
+    let wide = |r: RECT| r.right - r.left > 2 * (r.bottom - r.top);
+    // Nada do navegador fica embaixo: nem aba, nem botão.
+    let free = |w: isize, r: RECT| (0..=8).all(|i| {
+        let (x, y) = (r.left + (r.right - 1 - r.left) * i / 8, (r.top + r.bottom) / 2);
+        // SAFETY: só pergunta à janela o que há no ponto.
+        unsafe { SendMessageW(HWND(w as _), WM_NCHITTEST, None, Some(LPARAM((((y as u32) << 16) | (x as u32 & 0xffff)) as isize))) }.0 as u32 == HTCAPTION
+    });
+    for x in &w { wait("a plaquinha com o nome", || one(*x).is_some_and(|p| wide(p.1) && free(*x, p.1))).await; }
+    // Um nome maior ocupa mais lugar.
+    let before = one(w[0]).unwrap().1;
+    e.app.patch_profiles(&ids[..1], json!({"name": "Azul de um nome bem comprido", "color": "#f2d04c"}).as_object().unwrap()).unwrap();
+    wait("o nome novo", || one(w[0]).is_some_and(|p| p.1.right - p.1.left > before.right - before.left + 30)).await;
+    // Com muitas abas, encolhe em vez de cobri-las.
+    for _ in 0..14 { s[0].open_tab("about:blank", json!({})).await.unwrap(); }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    wait("a plaquinha dar lugar às abas", || one(w[0]).is_none_or(|p| !wide(p.1) && free(w[0], p.1))).await;
+    println!("{}: com 15 abas, {:?}", motor(), one(w[0]).map(|p| p.1.right - p.1.left));
+    for p in s[0].pages().into_iter().skip(1) { let _ = s[0].close_tab(&p).await; }
+    wait("o nome voltar", || one(w[0]).is_some_and(|p| wide(p.1) && free(w[0], p.1))).await;
+    // Maximizada, minimizada, escondida e de volta.
+    let _ = unsafe { ShowWindow(HWND(w[0] as _), SW_MAXIMIZE) };
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    wait("a plaquinha na janela maximizada", || one(w[0]).is_some_and(|p| free(w[0], p.1))).await;
+    let hwnd = one(w[0]).unwrap().0;
+    let seen = || unsafe { IsWindowVisible(HWND(hwnd as _)).as_bool() };
+    // Um vídeo em tela cheia tem a mesma largura da janela maximizada, mas não tem barra.
+    let fox = s[0].cdp.is_firefox();
+    let whole = async |on: bool| {
+        if fox {
+            // SAFETY: a tecla vai só para a janela do teste.
+            for m in [WM_KEYDOWN, WM_KEYUP] { unsafe { PostMessageW(Some(HWND(w[0] as _)), m, WPARAM(0x7a), LPARAM(0x0057_0001)) }.unwrap(); }
+            return;
+        }
+        let id = s[0].cdp.call("Browser.getWindowForTarget", json!({"targetId": s[0].pages()[0].target_id}), None).await.unwrap()["windowId"].clone();
+        s[0].cdp.call("Browser.setWindowBounds", json!({"windowId": id, "bounds": {"windowState": if on { "fullscreen" } else { "normal" }}}), None).await.unwrap();
+    };
+    whole(true).await;
+    wait("sumir na tela cheia", || !seen()).await;
+    whole(false).await;
+    wait("voltar da tela cheia", seen).await;
+    e.app.windows(&ids[..1], "minimize").await.unwrap();
+    wait("sumir com a janela minimizada", || !seen()).await;
+    e.app.windows(&ids[..1], "focus").await.unwrap();
+    wait("voltar com a janela", seen).await;
+    e.app.hide_profiles(&ids[..1], true).await;
+    wait("sumir com a janela escondida", || !seen()).await;
+    e.app.hide_profiles(&ids[..1], false).await;
+    wait("voltar com a janela escondida", || one(w[0]).is_some()).await;
+    // Dá para desligar com tudo aberto.
+    let set = |on: bool| colmeia_core::model::Settings { name_plate: on, ..e.app.store.settings().unwrap() };
+    e.app.save_settings(set(false)).await.unwrap();
+    wait("nenhuma plaquinha", || w.iter().all(|w| one(*w).is_none())).await;
+    e.app.save_settings(set(true)).await.unwrap();
+    wait("as duas de volta", || w.iter().all(|w| one(*w).is_some())).await;
+    let left = one(w[1]).unwrap().0;
+    e.app.close_all().await;
+    wait("ir embora com o navegador", || !unsafe { IsWindow(Some(HWND(left as _))).as_bool() }).await;
 }

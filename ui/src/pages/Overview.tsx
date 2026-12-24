@@ -1,5 +1,6 @@
 import { ExternalLink, HeartPulse, Leaf, LoaderCircle, Minus, X } from 'lucide-react';
 import type { CSSProperties } from 'react';
+import { Avatar } from '../Avatar';
 import { EcoButton, EcoTag, type EcoTarget } from '../Eco';
 import { plural, t } from '../lang';
 import { jpeg, usePhotos, type Open } from '../photos';
@@ -57,7 +58,7 @@ export function Overview({ open, off, onToggle, onAct, onAlive, onEco, roleOf }:
                 </button>
                 <div className="row">
                   <input type="checkbox" aria-label={t('Incluir {name}', { name: p.name })} checked={!off.has(p.id)} onChange={() => onToggle(p.id)} />
-                  <i className="hex on" />
+                  <Avatar p={p} />
                   <b className="clip">{p.name}</b><Unread pages={s.pages} /><span className="grow" />
                   {s.headless && <span className="tag">{t('sem janela')}</span>}
                   {role && <span className="tag">{role}</span>}
@@ -79,7 +80,7 @@ export function Overview({ open, off, onToggle, onAct, onAlive, onEco, roleOf }:
           {g.opening.map((p) => (
             <li key={p.id} style={{ '--c': p.color } as CSSProperties}>
               <div className="screen"><LoaderCircle className="spin dim" size={22} /></div>
-              <div className="row"><i className="hex" /><b className="grow clip">{p.name}</b><span className="dim">{t('Abrindo')}</span></div>
+              <div className="row"><Avatar p={p} off /><b className="grow clip">{p.name}</b><span className="dim">{t('Abrindo')}</span></div>
             </li>
           ))}
         </ul>

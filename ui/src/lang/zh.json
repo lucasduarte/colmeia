@@ -1412,5 +1412,12 @@
  "Próxima##link do site": "下一页",
  "Marcado para {when}, todo dia.": "提醒时间：{when}，每天一次。",
  "Normal##lista": "标准",
- "Nome da variável": "变量名"
+ "Nome da variável": "变量名",
+ "Nas páginas, nos botões do navegador e nas extensões": "包括网页、浏览器按钮和扩展程序",
+ "Automática: uma diferente para cada um": "自动：每个都不同",
+ "Automática: diferente das outras": "自动：与其他的不同",
+ "Avatar": "头像",
+ "Gerar outro": "换一个",
+ "Mostrar o perfil na janela do navegador": "在浏览器窗口上显示配置文件",
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "头像、名称和颜色显示在窗口顶部，位于最小化和关闭按钮旁边。网站看不到。"
 }

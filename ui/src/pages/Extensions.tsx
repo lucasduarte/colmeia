@@ -1,6 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { FolderOpen, PackageOpen, RefreshCw, Trash2, Users } from 'lucide-react';
 import { useState } from 'react';
+import { Avatar } from '../Avatar';
 import { ExtensionIcon, hasExtension } from '../ExtensionIcon';
 import { plural, t } from '../lang';
 import { call, useApp } from '../store';
@@ -80,7 +81,7 @@ function Choose({ e, onClose }: { e: Extension; onClose: () => void }) {
       </div>
       {shown.length === 0 ? <p className="dim">{t('Nenhum perfil com esse filtro.')}</p> : <div className="kit-list">
         <label className="check"><input type="checkbox" checked={every} ref={(x) => { if (x) x.indeterminate = !every && shown.some((p) => on.includes(p.id)); }} onChange={() => { flip(shown.map((p) => p.id), !every); if (shown.length === live.length) setLater(!every); }} /><b>{shown.length < live.length ? t('Todos os que aparecem aqui') : t('Todos')}</b></label>
-        {shown.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={on.includes(p.id)} onChange={(x) => flip([p.id], x.target.checked)} /><i className="hex on" style={{ '--c': p.color } as React.CSSProperties} /><span className="clip">{p.name}</span></label>)}
+        {shown.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={on.includes(p.id)} onChange={(x) => flip([p.id], x.target.checked)} /><Avatar p={p} size={20} /><span className="clip">{p.name}</span></label>)}
       </div>}
       <Toggle label={t('Ligar também nos perfis que eu criar depois')} hint={e.controlsProxy ? t('Menos nos que tiverem proxy: nesses, só se você marcar.') : undefined} checked={later} onChange={setLater} />
       {risky > 0 && <p className="alert">{risky === 1 ? t('Esta extensão pode mudar o proxy do navegador. Um dos perfis marcados tem proxy, e ela pode fazer a navegação sair por outro endereço.') : t('Esta extensão pode mudar o proxy do navegador. {n} dos perfis marcados têm proxy, e ela pode fazer a navegação sair por outro endereço.', { n: risky })}</p>}

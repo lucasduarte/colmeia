@@ -42,6 +42,7 @@ function Geral({ s, change }: Props) {
           </select>
         </Field>
         <Toggle label={t('Perguntar quando o proxy mudar de país')} hint={t('O perfil não abre até você confirmar. Roteiros e agendamentos param nesse perfil e avisam.')} checked={s.guardCountry} onChange={(v) => change({ guardCountry: v })} />
+        <Toggle label={t('Mostrar o perfil na janela do navegador')} hint={t('O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.')} checked={s.namePlate} onChange={(v) => change({ namePlate: v })} />
         <Toggle label={t('Poupar o proxy no Brave')} hint={t('Cada perfil novo do Brave baixa uns 40 MB sozinho. Ligado, os perfis com proxy não baixam: o bloqueador de anúncios do Brave fica sem listas, e a lista de certificados revogados não se atualiza. O bloqueio da Colmeia continua. Vale na próxima abertura.')} checked={s.braveSavesProxy} onChange={(v) => change({ braveSavesProxy: v })} />
         <Toggle label={t('Ao fechar a janela, continuar na bandeja')} hint={t('Navegadores e agendamentos seguem funcionando. Para encerrar, clique com o botão direito no ícone ao lado do relógio e escolha Sair.')} checked={s.closeToTray} onChange={(v) => change({ closeToTray: v })} />
       </div>

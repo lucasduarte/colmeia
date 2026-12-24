@@ -1,7 +1,8 @@
 //! Sincronizador: repete nas outras janelas o que o usuário faz na principal.
 
 use crate::{
-    games::window_id,
+    bar::{self, Bubble, Click, Spot, Tap, Walk},
+    games::{window_id, window_of},
     model::{AppEvent, SyncOptions},
     reach::{pick, Place, FIND},
     session::{FocusBy, Page, PageEvent, Session, SYNC_BINDING},
@@ -11,9 +12,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
         Arc, Mutex, RwLock,
     },
     time::{Duration, Instant},
@@ -28,6 +29,12 @@ const WORLD: &str = "colmeia";
 const ORPHAN_LIMIT: Duration = Duration::from_secs(10);
 /// Quanto a aba de um link pode demorar para nascer: com Shift é uma janela nova, lenta no Firefox.
 const LINK_OPENS: Duration = Duration::from_secs(10);
+/// O navegador ignora cliques num balão que acabou de aparecer.
+const BUBBLE_READY: Duration = Duration::from_millis(700);
+/// Quanto o balão de uma extensão pode demorar para abrir depois do clique.
+const POPUP_OPENS: Duration = Duration::from_secs(4);
+/// Quanto um item de menu pode demorar para copiar ou colar.
+const COPIES: Duration = Duration::from_millis(400);
 
 pub struct Sync {
     followers: Vec<Arc<Follower>>,
@@ -36,6 +43,11 @@ pub struct Sync {
     master: Arc<Session>,
     scripts: Vec<(String, Value)>,
     control: Arc<Control>,
+    taps: mpsc::UnboundedSender<Tap>,
+    /// Há um clique na principal que ainda não foi entendido.
+    busy: Arc<AtomicBool>,
+    /// `None` quando a janela principal não tem a barra do Chromium.
+    _bar: Option<bar::Watch>,
 }
 
 struct Follower {
@@ -48,6 +60,10 @@ struct Follower {
     linked: Mutex<Vec<String>>,
     /// Abas em que o sincronizador ligou o foco emulado, pela sessão.
     focused: Mutex<Vec<String>>,
+    /// Os balões que se abriram aqui por um clique repetido.
+    opened: Arc<Mutex<Vec<isize>>>,
+    /// O último clique repetido na barra.
+    pressed: Mutex<Option<Instant>>,
 }
 
 impl Follower {
@@ -56,10 +72,108 @@ impl Follower {
         in_step(self.session.pages(), &mut self.orphans.lock().unwrap())
     }
 
+    /// Espera a quantidade de abas ser a que se quer. Devolve se foi.
+    async fn comes_to(&self, limit: Duration, wanted: impl Fn(usize) -> bool) -> bool {
+        let started = Instant::now();
+        loop {
+            if wanted(self.pages().len()) {
+                return true;
+            }
+            if started.elapsed() > limit {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Uma órfã passou do tempo e não se fechou.
     fn has_leftover(&self) -> bool {
         self.pages(); // esquece as que já fecharam
         self.orphans.lock().unwrap().iter().any(|(_, since)| since.elapsed() > ORPHAN_LIMIT)
+    }
+
+    /// O balão de extensão que corresponde ao da principal. Aqui ele pode abrir bem depois. `known`: a sessão do que já serviu.
+    async fn popup(&self, wanted: &str, known: Option<&str>) -> Option<Page> {
+        let id = |url: &str| url.split('/').nth(2).unwrap_or("").to_string();
+        let (s, started) = (&self.session, Instant::now());
+        let exact = |all: &[Page]| all.iter().find(|p| popup_key(&p.url) == wanted).cloned();
+        let here = s.popups();
+        if let Some(p) = exact(&here).or_else(|| here.iter().find(|p| Some(p.session_id.as_str()) == known).cloned()) {
+            return Some(p);
+        }
+        while started.elapsed() < POPUP_OPENS && !s.cdp.is_firefox() {
+            let all = s.find_popups().await.ok()?;
+            // Outra página da mesma extensão pode ser o painel lateral dela: só vale se a certa não vier.
+            let near = || all.iter().find(|p| id(&p.url) == id(wanted) && started.elapsed() > Duration::from_secs(1)).cloned();
+            if let Some(p) = exact(&all).or_else(near) {
+                return Some(p);
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        None
+    }
+
+    /// Repete um clique na barra ou num balão do navegador. `stops`: era o botão de parar de carregar. `same`: `page` é mesmo a aba
+    /// que corresponde à da principal. Devolve se deu.
+    async fn press(&self, page: &Page, same: bool, mut spot: Spot, stops: bool, before: Vec<Bubble>, theirs: Option<Vec<(String, String)>>) -> bool {
+        let (s, walk) = (&self.session, if stops { Some(Walk::Stop) } else { spot.walk() });
+        // O botão age na aba que está à frente, e parar e recarregar são o mesmo.
+        let apart = same && !spot.inside && s.active_page().await.is_ok_and(|p| p.target_id != page.target_id);
+        if let Some(to) = walk.filter(|to| apart || *to == Walk::Stop || *to == Walk::Reload && s.is_busy(page)) {
+            return s.walk(&page.session_id, to).await.is_ok();
+        }
+        if apart {
+            let _ = s.cdp.call("Target.activateTarget", json!({"targetId": page.target_id}), None).await;
+        }
+        let mut twins = false;
+        if let Some((theirs, mine)) = theirs.zip(if spot.is_extension() { s.extensions().await } else { None }) {
+            twins = theirs.iter().map(|e| &e.0).eq(mine.iter().map(|e| &e.0));
+            let id = spot.extension().and_then(|name| theirs.iter().find(|e| e.1 == name)).map(|e| &e.0);
+            if let Some((_, name)) = mine.iter().find(|e| Some(&e.0) == id && !e.1.is_empty()) {
+                spot = spot.renamed(name);
+            }
+        }
+        let done = self.press_bar(page, spot, twins, before).await.unwrap_or_else(|e| {
+            tracing::info!("clique na barra de {}: {e:#}", s.profile_id);
+            false
+        });
+        match walk.filter(|_| !done) {
+            Some(to) => s.walk(&page.session_id, to).await.is_ok(),
+            None => done,
+        }
+    }
+
+    async fn press_bar(&self, page: &Page, spot: Spot, twins: bool, before: Vec<Bubble>) -> Result<bool> {
+        let s = &self.session;
+        if s.cdp.is_firefox() || s.headless {
+            return Ok(false);
+        }
+        let window = window_of(s, &page.target_id, &page.session_id).await?;
+        if spot.inside {
+            let last = *self.pressed.lock().unwrap();
+            tokio::time::sleep(last.map_or(Duration::ZERO, |t| BUBBLE_READY.saturating_sub(t.elapsed()))).await;
+        }
+        let (mine, walks) = (self.opened.lock().unwrap().clone(), spot.walk().is_some());
+        let had = tokio::task::spawn_blocking(move || bar::press(window, &spot, twins, &before, &mine)).await??;
+        *self.pressed.lock().unwrap() = Some(Instant::now());
+        let (Some(had), opened) = (had, self.opened.clone()) else { return Ok(false) };
+        // Voltar e recarregar não abrem balão: o que aparecer é da página, como um pedido de permissão.
+        if walks {
+            return Ok(true);
+        }
+        tokio::spawn(async move {
+            for _ in 0..10 {
+                let now = bar::bubbles(window);
+                {
+                    let mut opened = opened.lock().unwrap();
+                    opened.retain(|b| now.contains(b));
+                    let new: Vec<_> = now.into_iter().filter(|b| !had.contains(b) && !opened.contains(b)).collect();
+                    opened.extend(new);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        Ok(true)
     }
 
     /// Faz a aba agir como a que está em uso: a janela não está na frente, e os campos não aceitariam digitação.
@@ -137,17 +251,49 @@ impl Drop for Quiet {
     }
 }
 
+/// Onde a pessoa agiu.
+#[derive(Debug, Clone, PartialEq)]
+enum At {
+    /// A aba, pela posição.
+    Tab(usize),
+    /// O balão de uma extensão, pelo endereço.
+    Popup(String),
+}
+
+/// O resto do endereço pode ser diferente em cada perfil.
+fn popup_key(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or("").into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Folded {
+    Menu,
+    Balloon,
+    /// O balão, sozinho, ao terminar.
+    Itself,
+}
+
 #[derive(Debug, Clone)]
 enum Action {
     /// Posição como fração da área da página, para janelas de tamanhos diferentes.
-    Mouse { page: usize, kind: &'static str, x: f64, y: f64, ev: Value },
-    Key { page: usize, down: bool, ev: Value },
-    Text { page: usize, text: String },
+    Mouse { at: At, kind: &'static str, x: f64, y: f64, ev: Value },
+    Key { at: At, down: bool, ev: Value },
+    Text { at: At, text: String },
     /// A lista aberta de um campo de opções é do navegador, e o clique nela não chega à página.
-    Choose { page: usize, selector: String, value: String },
-    Navigate { page: usize, url: String },
+    Choose { at: At, selector: String, value: String },
+    /// Um botão da barra do navegador ou de um balão dela. `before`: os balões que a principal tinha. `extensions`: as
+    /// dela, se é o de uma extensão. `stops`: era o botão de parar de carregar.
+    Press { page: usize, spot: Spot, stops: bool, before: Vec<Bubble>, extensions: Option<Vec<(String, String)>> },
+    /// Um menu, ou o balão aberto pelo clique na barra, se fechou na principal.
+    Fold { page: usize, what: Folded },
+    /// `again`: o item de menu que acabou de ser repetido já leva até lá.
+    Navigate { page: usize, url: String, again: bool },
     Open,
-    CloseTab { page: usize },
+    /// Nasceu uma aba que o clique repetido também pode ter aberto aqui. `count`: quantas ficaram na principal. `theirs`: é a página
+    /// de uma extensão.
+    Born { count: usize, theirs: bool },
+    /// `left`: quantas sobraram na principal, se a extensão pode tê-la fechado aqui também.
+    CloseTab { page: usize, left: Option<usize> },
     /// Fechou uma aba que outra página tinha aberto. `left`: quantas sobraram na principal.
     LeaveTab { page: usize, left: usize },
     Show { page: usize },
@@ -164,11 +310,32 @@ impl Sync {
             }
         }
         ensure!(!scripts.is_empty(), "não foi possível acompanhar a janela principal");
-        let followers: Vec<_> = followers.into_iter().map(|session| Arc::new(Follower { session, out: Default::default(), orphans: Default::default(), linked: Default::default(), focused: Default::default() })).collect();
+        let followers: Vec<_> = followers.into_iter().map(|session| Arc::new(Follower { session, out: Default::default(), orphans: Default::default(), linked: Default::default(), focused: Default::default(), opened: Default::default(), pressed: Default::default() })).collect();
         let control = Arc::new(Control { options: RwLock::new(options), ..Default::default() });
-        let task = tokio::spawn(run(master.clone(), followers.clone(), control.clone(), events));
+        let (taps, touched) = mpsc::unbounded_channel();
+        let (out, tapped) = mpsc::unbounded_channel();
+        let busy = Arc::new(AtomicBool::new(false));
+        // Acaba quando `taps` some, com o sincronizador.
+        tokio::spawn(resolve(master.clone(), touched, out, busy.clone()));
+        let bar = (!master.headless && !master.cdp.is_firefox()).then(|| bar::Watch::start(master.pid, taps.clone(), busy.clone()));
+        let _bar = bar.and_then(|b| b.inspect_err(|e| tracing::warn!("cliques na barra: {e:#}")).ok());
+        let task = tokio::spawn(run(master.clone(), followers.clone(), control.clone(), events, tapped, busy.clone()));
         let watch = tokio::spawn(watch(master.clone(), followers.clone(), control.clone(), app));
-        Ok(Self { followers, task, watch, master, scripts, control })
+        Ok(Self { followers, task, watch, master, scripts, control, taps, busy, _bar })
+    }
+
+    /// Para os testes, que não mexem no mouse da pessoa: repete o clique que `act` fizer neste ponto da tela.
+    #[doc(hidden)]
+    pub async fn follow_click(&self, x: i32, y: i32, act: impl FnOnce() + Send + 'static) -> Result<()> {
+        let (pid, taps, busy) = (self.master.pid, self.taps.clone(), self.busy.clone());
+        tokio::task::spawn_blocking(move || {
+            let (ears, mut finger) = (bar::Ears::new(pid)?, bar::Finger::default());
+            ears.press(&mut finger, x, y, &taps, &busy);
+            act();
+            ears.release(&mut finger, x, y, &taps);
+            Ok(())
+        })
+        .await?
     }
 
     pub fn status(&self) -> SyncStatus {
@@ -190,6 +357,10 @@ impl Sync {
     pub fn pause(&self, paused: Option<bool>) -> bool {
         let paused = paused.unwrap_or(!self.control.paused.load(Relaxed));
         self.control.paused.store(paused, Relaxed);
+        if paused {
+            // Acompanhado, o balão de uma extensão não se fecharia ao clicar fora.
+            self.followers.iter().for_each(|f| f.session.release_popups());
+        }
         paused
     }
 
@@ -211,6 +382,7 @@ impl Sync {
         f.out.store(!on, Relaxed);
         if !on {
             f.unfocus();
+            f.session.release_popups();
         }
         self.control.lost.lock().unwrap().remove(id);
         Ok(())
@@ -303,12 +475,12 @@ fn in_step(pages: Vec<Page>, orphans: &mut Vec<(String, Instant)>) -> Vec<Page> 
 }
 
 /// A aba que corresponde à que a principal fechou, se ela ainda está aqui. Só serve uma que também foi aberta por outra
-/// página, ou uma de `linked`: as que a pessoa abriu nesta janela não são deixadas para trás.
+/// página, a de uma extensão ou uma de `linked`: as que a pessoa abriu nesta janela não são deixadas para trás.
 fn left_behind<'a>(pages: &'a [Page], index: usize, left: usize, linked: &[String]) -> Option<&'a Page> {
     // Com a mesma quantidade, a janelinha daqui já se fechou sozinha. Com mais de uma a mais, a janela já estava diferente da
     // principal, e a que sobrou pode ser outra.
     let one_more = left > 0 && pages.len() == left + 1;
-    pages.get(index..).filter(|_| one_more)?.iter().find(|p| p.opener.is_some() || linked.contains(&p.target_id))
+    pages.get(index..).filter(|_| one_more)?.iter().find(|p| p.opener.is_some() || p.url.starts_with("chrome-extension://") || linked.contains(&p.target_id))
 }
 
 /// Fecha a órfã que continuar aberta. A que tem a janela só para ela fica: pode ser um login que nesta conta ainda pede algo
@@ -334,6 +506,7 @@ impl Drop for Sync {
         self.task.abort();
         self.watch.abort();
         self.followers.iter().for_each(|f| f.unfocus());
+        self.followers.iter().map(|f| &f.session).chain([&self.master]).for_each(|s| s.release_popups());
         for (sid, id) in &self.scripts {
             let _ = self.master.cdp.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": id}), Some(sid));
         }
@@ -361,7 +534,117 @@ async fn capture(master: &Session, sid: &str) -> Result<Value> {
     Ok(r["identifier"].clone())
 }
 
-async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<Control>, mut events: broadcast::Receiver<PageEvent>) {
+/// Acompanha o balão de extensão que o clique abrir na principal.
+async fn seek_popup(master: Arc<Session>) {
+    let (started, had) = (Instant::now(), master.popups());
+    while started.elapsed() < POPUP_OPENS {
+        let Ok(now) = master.find_popups().await else { return };
+        let new: Vec<_> = now.into_iter().filter(|p| !had.iter().any(|h| h.target_id == p.target_id)).collect();
+        for p in &new {
+            // Sem isto, um balão que troca de página logo ao abrir levaria junto o que foi instalado na primeira.
+            let _ = master.cdp.call("Page.enable", json!({}), Some(&p.session_id)).await;
+            let _ = capture(&master, &p.session_id).await;
+        }
+        if !new.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// O balão que um clique na barra abriu na principal.
+struct Balloon {
+    spot: Spot,
+    window: isize,
+    before: Vec<Bubble>,
+    since: Instant,
+    seen: bool,
+    /// É o de uma extensão.
+    popup: bool,
+    /// A pessoa ou o app saiu dele.
+    left: bool,
+    /// O último clique dentro dele: um balão pode se fechar para outro abrir, como o menu das extensões.
+    used: Option<Instant>,
+    /// A aba que estava à frente.
+    front: Option<String>,
+}
+
+impl Balloon {
+    fn is_open(&self) -> bool {
+        bar::bubbles(self.window).iter().any(|w| !self.before.iter().any(|b| b.window == *w))
+    }
+}
+
+/// O menu que o botão direito abre na página da principal: o clique repetido o abre também nas outras.
+struct Menu {
+    since: Instant,
+    seen: bool,
+    /// Há quantas conferências não está mais aberto.
+    gone: u8,
+}
+
+/// Se o item de menu clicado na principal copiou, recortou ou colou, e a sessão da página que avisou que foi recortar. Os avisos lidos enquanto isso ficam em `waiting`.
+async fn copies(click: &Click, events: &mut broadcast::Receiver<PageEvent>, waiting: &mut VecDeque<PageEvent>, control: &Control) -> (bool, Option<String>) {
+    let started = Instant::now();
+    loop {
+        loop {
+            match events.try_recv() {
+                Ok(ev) => waiting.push_back(ev),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => control.leaving.store(0, Relaxed),
+                Err(_) => break,
+            }
+        }
+        let saw = |what: &str| {
+            waiting.iter().find_map(|ev| match ev {
+                PageEvent::Input { payload, session } if serde_json::from_str::<Value>(payload).is_ok_and(|v| v["t"] == what) => Some(session.clone()),
+                _ => None,
+            })
+        };
+        let cut = saw("cut");
+        if click.has_copied() || cut.is_some() || saw("paste").is_some() {
+            return (true, cut);
+        }
+        if started.elapsed() > COPIES {
+            return (false, None);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A aba vazia que a pessoa abre pelo `+` ou por Ctrl+T.
+fn is_new_tab(url: &str) -> bool {
+    url.is_empty() || url.starts_with("about:") || url.contains("://newtab") || url.contains("://new-tab-page") || url.contains("ntp.msn.com/edge/ntp")
+}
+
+/// A aba da principal na hora em que o botão do mouse desceu.
+#[derive(Clone)]
+struct Under {
+    target: String,
+    index: usize,
+    /// Ainda carregava: o botão de recarregar era o de parar.
+    busy: bool,
+}
+
+/// Junta a cada clique a aba em que ele começou. Fica à parte porque não pode esperar: ao soltar, uma extensão pode abrir outra aba
+/// ou fechar aquela.
+async fn resolve(master: Arc<Session>, mut taps: mpsc::UnboundedReceiver<Tap>, out: mpsc::UnboundedSender<(Tap, Option<Under>)>, busy: Arc<AtomicBool>) {
+    let mut under = None;
+    while let Some(tap) = taps.recv().await {
+        match tap {
+            Tap::Touch => {
+                // Antes de perguntar qual é a da frente: até a resposta, o clique já pode ter posto a página para carregar.
+                let pages: Vec<_> = master.pages().into_iter().map(|p| (master.is_busy(&p), p.target_id)).collect();
+                let front = master.active_page().await.ok();
+                under = front.and_then(|p| pages.iter().position(|x| x.1 == p.target_id)).map(|index| Under { index, busy: pages[index].0, target: pages[index].1.clone() });
+            }
+            // Só agora: quem vê isto desligado já tem o clique na fila.
+            Tap::Done => busy.store(false, Release),
+            tap => drop(out.send((tap, under.clone()))),
+        }
+    }
+}
+
+async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<Control>, mut events: broadcast::Receiver<PageEvent>, mut taps: mpsc::UnboundedReceiver<(Tap, Option<Under>)>, busy: Arc<AtomicBool>) {
     // Uma fila por janela: uma página lenta não atrasa as outras nem embaralha a ordem.
     let mut tasks = JoinSet::new();
     let queues: Vec<_> = followers
@@ -384,8 +667,181 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
     let mut ours: Option<(Instant, Instant)> = None;
     // A aba que as outras janelas têm à frente, pelo que já foi repetido.
     let mut front: Option<String> = None;
+    let mut balloon: Option<Balloon> = None;
+    let mut menu: Option<Menu> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Acabam junto com o sincronizador.
+    let mut seeking = JoinSet::new();
+    // Os últimos: clique que pode abrir ou fechar uma aba também nas outras, botão de novo apertado com o balão dele aberto, clique
+    // em voltar ou avançar.
+    let (mut pressed, mut again, mut walked) = (None::<Instant>, None::<Instant>, None::<Instant>);
+    let mut reloaded: Option<Instant> = None;
+    // O último clique num item do menu da página: pode ser o de voltar.
+    let mut picked: Option<Instant> = None;
+    // As abas que uma extensão abriu na principal.
+    let mut theirs: HashSet<String> = HashSet::new();
+    // Avisos já lidos, à espera da vez.
+    let mut waiting = VecDeque::new();
+    let (mut popup_origin, mut popup_size) = (None, (1.0, 1.0));
+    let recent = |at: Option<Instant>, limit: u64| at.is_some_and(|t| t.elapsed() < Duration::from_secs(limit));
+    let active = || !control.paused.load(Relaxed) && control.quiet.load(Relaxed) + control.leaving.load(Relaxed) == 0;
+    let tell = |action: Action| {
+        for (f, queue) in &queues {
+            // O mesmo roteiro rodando nas duas janelas já faz tudo em cada uma; repetir faria em dobro.
+            let twice = master.is_automated() && f.session.is_automated();
+            if !f.out.load(Relaxed) && !twice {
+                let _ = queue.send(action.clone());
+            }
+        }
+    };
     loop {
-        let ev = match events.recv().await {
+        let next = async {
+            match waiting.pop_front() {
+                Some(ev) => Ok(ev),
+                None => events.recv().await,
+            }
+        };
+        let ev = tokio::select! {
+            biased;
+            Some((tap, under)) = taps.recv() => {
+                let click = match tap {
+                    Tap::Touch | Tap::Done => continue,
+                    Tap::Click(c) => c,
+                    Tap::Down(spot) => {
+                        if let Some(b) = &mut balloon {
+                            b.left = true;
+                            again = spot.filter(|s| b.seen && b.spot.is_same(s)).map(|_| Instant::now());
+                        }
+                        continue;
+                    }
+                };
+                again = None;
+                let (options, walk) = (control.options.read().unwrap().clone(), click.spot.walk());
+                if !active() || !(options.mouse || options.urls && walk.is_some()) {
+                    continue;
+                }
+                // O menu de um botão que não se repete, como o de três pontos ou uma pasta de favoritos: as outras nem o abriram.
+                if click.spot.inside && click.spot.menus > 0 && menu.is_none() && balloon.is_none() {
+                    continue;
+                }
+                if click.spot.is_menu_item() {
+                    let of_page = menu.take().is_some();
+                    // Copiar é só da principal: a área de transferência é uma para todas as janelas. O texto colado vai por outro caminho.
+                    let (used, cut) = copies(&click, &mut events, &mut waiting, &control).await;
+                    if used {
+                        tell(Action::Fold { page: current, what: Folded::Menu });
+                        for (sid, down) in cut.iter().filter(|_| options.keyboard).flat_map(|sid| [(sid, true), (sid, false)]) {
+                            let popup = master.popups().into_iter().find(|p| p.session_id == *sid);
+                            let at = popup.map_or(At::Tab(current), |p| At::Popup(popup_key(&p.url)));
+                            tell(Action::Key { at, down, ev: json!({"k": "x", "c": "KeyX", "v": 88, "m": 2}) });
+                        }
+                        continue;
+                    }
+                    picked = of_page.then(Instant::now);
+                }
+                let Click { spot, window, before, .. } = click;
+                // Clicar de novo no botão de um balão aberto só o fecha.
+                if balloon.as_ref().is_some_and(|b| b.seen && b.spot.is_same(&spot)) {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    if balloon.take_if(|b| !b.is_open()).is_some() {
+                        tell(Action::Fold { page: current, what: Folded::Balloon });
+                        continue;
+                    }
+                }
+                let stops = walk == Some(Walk::Reload) && under.as_ref().is_some_and(|u| u.busy);
+                if walk == Some(Walk::Reload) {
+                    // O navegador ignora o segundo clique de um duplo; aqui ele viraria o de parar.
+                    if reloaded.is_some_and(|t| t.elapsed() < bar::double_click()) {
+                        continue;
+                    }
+                    reloaded = (!stops).then(Instant::now);
+                }
+                // A página que ainda abria quando a aba veio à frente não avisou: o botão agiria na aba errada.
+                if let Some(u) = under.filter(|_| !spot.inside) {
+                    // O clique fechou o da principal.
+                    if menu.take().is_some() {
+                        tell(Action::Fold { page: current, what: Folded::Menu });
+                    }
+                    current = u.index;
+                    if options.tabs && front.as_ref().is_some_and(|f| *f != u.target) {
+                        tell(Action::Show { page: current });
+                    }
+                    front = Some(u.target);
+                }
+                let extensions = if spot.is_extension() { master.extensions().await } else { None };
+                tell(Action::Press { page: current, spot: spot.clone(), stops, before: before.clone(), extensions });
+                if let Some(to) = walk {
+                    walked = (to != Walk::Reload).then(Instant::now);
+                    continue;
+                }
+                pressed = Some(Instant::now());
+                match &mut balloon {
+                    Some(b) if spot.inside => b.used = pressed,
+                    _ => {
+                        let popup = spot.is_extension();
+                        balloon = Some(Balloon { spot, window, before, since: Instant::now(), seen: false, popup, left: false, used: None, front: front.clone() });
+                    }
+                }
+                seeking.spawn(seek_popup(master.clone()));
+                continue;
+            }
+            _ = tick.tick(), if balloon.is_some() || menu.is_some() => {
+                // Com um clique por entender, o que se fechou pode ter sido por causa dele.
+                if busy.load(Acquire) {
+                    continue;
+                }
+                if let Some(m) = &mut menu {
+                    if bar::has_menu(master.pid) {
+                        (m.seen, m.gone) = (true, 0);
+                    } else if m.seen {
+                        m.gone += 1;
+                    }
+                    if m.gone > 1 && active() {
+                        tell(Action::Fold { page: current, what: Folded::Menu });
+                    }
+                    if m.gone > 1 || !m.seen && m.since.elapsed() > Duration::from_secs(3) {
+                        menu = None;
+                    }
+                }
+                let Some(b) = &mut balloon else { continue };
+                if b.is_open() {
+                    b.seen = true;
+                    b.popup |= !master.popups().is_empty();
+                    // Acompanhado, o balão de uma extensão não se fecha mais sozinho ao trocar de aba.
+                    if !master.popups().is_empty() && master.active_page().await.is_ok_and(|p| b.front.as_ref().is_some_and(|f| *f != p.target_id)) {
+                        b.left = true;
+                        let window = b.window;
+                        let _ = tokio::task::spawn_blocking(move || bar::close(&bar::popups(window))).await;
+                    }
+                } else if b.seen && (recent(b.used, 2) || recent(again, 2)) {
+                    continue;
+                } else if b.seen {
+                    let what = if b.popup && !b.left { Folded::Itself } else { Folded::Balloon };
+                    balloon = None;
+                    if active() {
+                        tell(Action::Fold { page: current, what });
+                    }
+                } else if b.since.elapsed() > POPUP_OPENS {
+                    balloon = None;
+                }
+                continue;
+            }
+            ev = next => ev,
+        };
+        // O que um clique na barra faz pode ser avisado antes do próprio clique, que ainda está sendo entendido.
+        if let Ok(PageEvent::Created { .. } | PageEvent::Closed { .. } | PageEvent::Url { .. }) = &ev {
+            let started = Instant::now();
+            while busy.load(Acquire) && started.elapsed() < Duration::from_secs(1) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if !taps.is_empty() {
+                waiting.extend(ev.ok());
+                waiting.rotate_right(1);
+                continue;
+            }
+        }
+        let ev = match ev {
             Ok(e) => e,
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 // O fim de alguma pode ter se perdido junto, e o sincronizador ficaria calado para sempre.
@@ -402,11 +858,17 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                     links.pop();
                     continue;
                 }
-                if let Some((_, page)) = master.page_of(&session) {
-                    if ["show", "down", "key", "text", "select", "wheel"].contains(&v["t"].as_str().unwrap_or("")) {
-                        used = Some(page.target_id.clone());
+                let popup = master.popups().into_iter().find(|p| p.session_id == session);
+                if popup.is_some() && v["t"] == "show" {
+                    continue;
+                }
+                if let Some(page) = popup.clone().or_else(|| master.page_of(&session).map(|(_, p)| p)) {
+                    if popup.is_none() {
+                        if ["show", "down", "key", "text", "paste", "select", "wheel"].contains(&v["t"].as_str().unwrap_or("")) {
+                            used = Some(page.target_id.clone());
+                        }
+                        current = master.pages().iter().position(|p| p.target_id == page.target_id).unwrap_or(current);
                     }
-                    current = master.pages().iter().position(|p| p.target_id == page.target_id).unwrap_or(current);
                     if let Some(path) = v["f"].as_array() {
                         let path: Vec<u64> = path.iter().filter_map(Value::as_u64).collect();
                         v["s"] = match master.name_frame(&page.session_id, &path).await {
@@ -416,7 +878,16 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                         };
                     }
                 }
-                match translate(&v, current, &mut origin, &mut size) {
+                let action = match popup {
+                    Some(p) => {
+                        if v["t"] != "move" {
+                            pressed = Some(Instant::now());
+                        }
+                        translate(&v, At::Popup(popup_key(&p.url)), &mut popup_origin, &mut popup_size)
+                    }
+                    None => translate(&v, At::Tab(current), &mut origin, &mut size),
+                };
+                match action {
                     Some(a) => a,
                     None => continue,
                 }
@@ -424,15 +895,23 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
             PageEvent::Url { target } => {
                 let pages = master.pages();
                 let Some(i) = pages.iter().position(|p| p.target_id == target) else { continue };
-                match typed.new_url(&master, &pages[i]).await {
-                    Some(url) => Action::Navigate { page: i, url },
+                let (url, was_there) = typed.visit(&master, &pages[i]).await;
+                // Voltar e avançar pela barra já foram repetidos.
+                let done = was_there && recent(walked, 60);
+                if was_there || url.is_some() {
+                    walked = None;
+                }
+                match url.filter(|_| !done) {
+                    Some(url) => Action::Navigate { page: i, url, again: was_there && picked.take().is_some_and(|t| t.elapsed() < Duration::from_secs(5)) },
                     None => continue,
                 }
             }
             PageEvent::Created { target, by_page, born } => {
-                if let Some(p) = master.pages().iter().find(|p| p.target_id == target) {
-                    let _ = capture(&master, &p.session_id).await;
+                let url = master.pages().into_iter().find(|p| p.target_id == target).map(|p| (p.session_id, p.url));
+                if let Some((sid, _)) = &url {
+                    let _ = capture(&master, sid).await;
                 }
+                let url = url.map(|(_, u)| u).unwrap_or_default();
                 if ours.is_some_and(|(since, until)| (since..=until).contains(&born)) {
                     continue;
                 }
@@ -440,8 +919,14 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                 if links.pop().is_some() || by_page {
                     continue; // o clique repetido já abre a aba nas outras janelas
                 }
+                // A que uma extensão abre, as das outras janelas também abrem, se estão lá.
+                let is_theirs = url.starts_with("chrome-extension://");
+                if is_theirs {
+                    theirs.insert(target.clone());
+                }
+                let count = master.pages().iter().position(|p| p.target_id == target).map_or(0, |i| i + 1);
                 used = Some(target);
-                Action::Open
+                if is_theirs || recent(pressed, 6) && !is_new_tab(&url) { Action::Born { count, theirs: is_theirs } } else { Action::Open }
             }
             PageEvent::Frame { session } => {
                 let _ = capture(&master, &session).await;
@@ -455,8 +940,13 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
             PageEvent::Title | PageEvent::Record { .. } => continue,
             // Não se sabe quem a fechou. Um pop-up de login se fecha sozinho, e nas outras janelas ele pode ainda não ter terminado.
             PageEvent::Closed { index, by_page: true, left, .. } => Action::LeaveTab { page: index, left },
-            PageEvent::Closed { index, .. } => Action::CloseTab { page: index },
+            // Também a de uma extensão, como a que confirma um pedido.
+            PageEvent::Closed { target, index, left, .. } if theirs.remove(&target) => Action::LeaveTab { page: index, left },
+            PageEvent::Closed { index, left, .. } => Action::CloseTab { page: index, left: recent(pressed, 6).then_some(left) },
         };
+        if matches!(&action, Action::Mouse { kind: "mouseReleased", ev, .. } if ev["b"] == 2) && !master.cdp.is_firefox() {
+            menu = Some(Menu { since: Instant::now(), seen: false, gone: 0 });
+        }
         let what = match &action {
             Action::Key { ev, .. } => Some(format!("tecla {}", ev["c"])),
             Action::Mouse { kind: "mousePressed" | "mouseReleased", ev, .. } => Some(format!("botão {}", ev["b"])),
@@ -477,7 +967,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
             }
         }
         // A página que ainda abria quando a aba veio à frente não chega a avisar: a primeira ação nela mostra a aba nas outras.
-        let show = used.as_ref().filter(|u| front.as_ref().is_some_and(|f| f != *u) && !matches!(action, Action::Show { .. } | Action::Open));
+        let show = used.as_ref().filter(|u| front.as_ref().is_some_and(|f| f != *u) && !matches!(action, Action::Show { .. } | Action::Open | Action::Born { .. }));
         let show = show.map(|_| Action::Show { page: current }).filter(|a| allowed(a, &control.options.read().unwrap()));
         front = used.or(front);
         // Uma aba que ficou atrás por um instante só volta à frente sem que a página dela perceba: o Firefox demora a escondê-la.
@@ -486,13 +976,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
             _ => None,
         };
         let back = back.map(|page| Action::Show { page }).filter(|a| allowed(a, &control.options.read().unwrap()));
-        for (f, queue) in &queues {
-            // O mesmo roteiro rodando nas duas janelas já faz tudo em cada uma; repetir faria em dobro.
-            let twice = master.is_automated() && f.session.is_automated();
-            if !f.out.load(Relaxed) && !twice {
-                [show.as_ref(), Some(&action), back.as_ref()].into_iter().flatten().for_each(|a| drop(queue.send(a.clone())));
-            }
-        }
+        [show, Some(action), back].into_iter().flatten().for_each(tell);
     }
 }
 
@@ -503,7 +987,9 @@ fn allowed(action: &Action, o: &SyncOptions) -> bool {
         Action::Key { .. } | Action::Text { .. } => o.keyboard,
         Action::Choose { .. } => o.mouse || o.keyboard,
         Action::Navigate { .. } => o.urls,
-        Action::Open | Action::CloseTab { .. } | Action::Show { .. } => o.tabs,
+        Action::Open | Action::Born { .. } | Action::CloseTab { .. } | Action::Show { .. } => o.tabs,
+        Action::Press { .. } => o.mouse,
+        Action::Fold { .. } => true,
         // O clique repetido abriu a aba com ou sem `tabs`, e a posição das outras depende de saber que ela sobrou.
         Action::LeaveTab { .. } => true,
     }
@@ -512,40 +998,62 @@ fn allowed(action: &Action, o: &SyncOptions) -> bool {
 /// Endereços que o usuário digitou ou abriu dos favoritos. Redirecionamentos ficam de fora: podem
 /// levar o código de login de uma conta para as outras.
 #[derive(Default)]
-pub(crate) struct Typed(HashMap<String, (Value, String)>);
+pub(crate) struct Typed(HashMap<String, Past>);
+
+/// O que já se viu do histórico de uma aba.
+#[derive(Default)]
+struct Past {
+    typed: Option<(Value, String)>,
+    entry: i64,
+    /// A entrada mais nova: as novas recebem sempre um número maior.
+    newest: i64,
+}
+
+impl Past {
+    /// O endereço digitado, se é um pedido novo, e se a página é uma que já estava no histórico.
+    fn visit(&mut self, h: &Value) -> Option<(Option<String>, bool)> {
+        let (entries, at) = (h["entries"].as_array()?, h["currentIndex"].as_u64()? as usize);
+        let entry = entries.get(at)?;
+        let id = entry["id"].as_i64().unwrap_or(0);
+        let was_there = id != 0 && id != self.entry && (id <= self.newest || at + 1 < entries.len());
+        self.entry = id;
+        self.newest = entries.iter().filter_map(|e| e["id"].as_i64()).max().unwrap_or(0).max(self.newest);
+        let typed = ["typed", "address_bar", "auto_bookmark", "generated", "keyword"].contains(&entry["transitionType"].as_str()?);
+        let url = entry["userTypedURL"].as_str().filter(|u| typed && u.contains("://")).and_then(|url| {
+            let now = Some((entry["id"].clone(), url.to_string()));
+            let before = std::mem::replace(&mut self.typed, now.clone());
+            // O Firefox não numera as entradas, mas já esquece o que foi digitado quando a página troca o endereço.
+            (id == 0 || before != now).then(|| url.to_string())
+        });
+        Some((url, was_there))
+    }
+}
 
 impl Typed {
     /// `None` também quando é o mesmo pedido de antes: mapas e filtros trocam o endereço da página sem
     /// que ela deixe de ter vindo do que foi digitado.
     pub async fn new_url(&mut self, s: &Session, page: &Page) -> Option<String> {
-        let (entry, url) = typed_url(s, page).await?;
-        let now = (entry, url.clone());
-        let before = self.0.insert(page.target_id.clone(), now.clone());
-        // O Firefox não numera as entradas, mas já esquece o que foi digitado quando a página troca o endereço.
-        (now.0.is_null() || before != Some(now)).then_some(url)
+        self.visit(s, page).await.0
+    }
+
+    async fn visit(&mut self, s: &Session, page: &Page) -> (Option<String>, bool) {
+        let Ok(h) = s.cdp.call("Page.getNavigationHistory", json!({}), Some(&page.session_id)).await else { return (None, false) };
+        self.0.entry(page.target_id.clone()).or_default().visit(&h).unwrap_or_default()
     }
 }
 
-async fn typed_url(master: &Session, page: &Page) -> Option<(Value, String)> {
-    let h = master.cdp.call("Page.getNavigationHistory", json!({}), Some(&page.session_id)).await.ok()?;
-    let entry = &h["entries"][h["currentIndex"].as_u64()? as usize];
-    let typed = ["typed", "address_bar", "auto_bookmark", "generated", "keyword"].contains(&entry["transitionType"].as_str()?);
-    let url = entry["userTypedURL"].as_str().filter(|u| u.contains("://"))?;
-    typed.then(|| (entry["id"].clone(), url.to_string()))
-}
-
-fn translate(v: &Value, page: usize, origin: &mut Option<(f64, f64)>, size: &mut (f64, f64)) -> Option<Action> {
+fn translate(v: &Value, at: At, origin: &mut Option<(f64, f64)>, size: &mut (f64, f64)) -> Option<Action> {
     let f = |k: &str| v[k].as_f64();
     let kind = match v["t"].as_str()? {
         "move" => "mouseMoved",
         "down" => "mousePressed",
         "up" => "mouseReleased",
         "wheel" => "mouseWheel",
-        "key" => return Some(Action::Key { page, down: true, ev: v.clone() }),
-        "keyup" => return Some(Action::Key { page, down: false, ev: v.clone() }),
-        "text" => return Some(Action::Text { page, text: v["s"].as_str()?.to_string() }),
-        "select" => return Some(Action::Choose { page, selector: v["s"].as_str()?.into(), value: v["v"].as_str()?.into() }),
-        "show" => return Some(Action::Show { page }),
+        "key" => return Some(Action::Key { at, down: true, ev: v.clone() }),
+        "keyup" => return Some(Action::Key { at, down: false, ev: v.clone() }),
+        "text" | "paste" => return v["s"].as_str().filter(|s| !s.is_empty()).map(|s| Action::Text { at, text: s.to_string() }),
+        "select" => return Some(Action::Choose { at, selector: v["s"].as_str()?.into(), value: v["v"].as_str()?.into() }),
+        "show" => return if let At::Tab(page) = at { Some(Action::Show { page }) } else { None },
         _ => return None,
     };
     let (sx, sy) = (f("sx")?, f("sy")?);
@@ -554,7 +1062,7 @@ fn translate(v: &Value, page: usize, origin: &mut Option<(f64, f64)>, size: &mut
         *size = (w.max(1.0), h.max(1.0));
     }
     let (ox, oy) = (*origin)?;
-    Some(Action::Mouse { page, kind, x: (sx - ox) / size.0, y: (sy - oy) / size.1, ev: v.clone() })
+    Some(Action::Mouse { at, kind, x: (sx - ox) / size.0, y: (sy - oy) / size.1, ev: v.clone() })
 }
 
 async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::UnboundedReceiver<Action>) {
@@ -567,12 +1075,22 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
     // Enquanto o botão está apertado: quem recebe o mouse e quanto o elemento está deslocado nesta janela.
     let mut hold: Option<(String, f64, f64)> = None;
     let mut pressed = false;
+    // Se o último clique na barra foi repetido aqui.
+    let mut done = false;
+    // O balão que não abriu aqui: o resto do que for feito nele também não é repetido. Vazio: nenhum abre.
+    let mut absent: Option<String> = None;
+    // O balão da principal e a sessão do que serviu aqui, que pode ter outra página da mesma extensão.
+    let mut near: Option<(String, String)> = None;
+    // O último balão que já está do tamanho certo.
+    let mut ready: Option<String> = None;
+    // Desliga quem ainda espera um balão atrasado para fechá-lo.
+    let mut late = Arc::new(AtomicBool::new(false));
     while let Some(action) = rx.recv().await {
         if f.cdp.is_closed() {
             return;
         }
         // Só o começo de cada gesto espera: soltar o botão ou mover o mouse segue o ritmo da principal.
-        if matches!(action, Action::Mouse { kind: "mousePressed", .. } | Action::Key { down: true, .. } | Action::Text { .. } | Action::Navigate { .. }) {
+        if matches!(action, Action::Mouse { kind: "mousePressed", .. } | Action::Key { down: true, .. } | Action::Text { .. } | Action::Navigate { .. } | Action::Press { .. }) {
             let (min, max) = { let o = control.options.read().unwrap(); (o.delay_min_ms, o.delay_max_ms) };
             if max > 0 {
                 tokio::time::sleep(Duration::from_millis(min + vars::random(max - min + 1))).await;
@@ -586,12 +1104,19 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
         if matches!(action, Action::Mouse { kind: "mouseReleased", .. } | Action::Key { down: true, .. }) {
             acted = Some(Instant::now());
         }
-        let index = match &action {
-            Action::Mouse { page, .. } | Action::Key { page, .. } | Action::Text { page, .. } => *page,
-            Action::Choose { page, .. } | Action::Navigate { page, .. } | Action::CloseTab { page } | Action::Show { page } => *page,
-            Action::Open => {
+        let at = match &action {
+            Action::Mouse { at, .. } | Action::Key { at, .. } | Action::Text { at, .. } | Action::Choose { at, .. } => at.clone(),
+            Action::CloseTab { left: Some(left), .. } if done && follower.comes_to(Duration::from_millis(1500), |n| n <= *left).await => continue,
+            Action::Press { page, .. } | Action::Fold { page, .. } | Action::Navigate { page, .. } | Action::CloseTab { page, .. } | Action::Show { page } => At::Tab(*page),
+            Action::Born { count, theirs } if (done || *theirs) && follower.comes_to(Duration::from_secs(if done { 4 } else { 2 }), |n| n >= *count).await => continue,
+            Action::Open | Action::Born { .. } => {
                 // Só volta com a aba na lista: senão a próxima ação cairia na aba errada.
-                let _ = f.open_tab("about:blank", json!({})).await;
+                if let Ok(id) = f.open_tab("about:blank", json!({})).await {
+                    // No lugar da que uma extensão abriu na principal: sai quando aquela se fechar.
+                    if matches!(action, Action::Born { theirs: true, .. }) {
+                        follower.linked.lock().unwrap().push(id);
+                    }
+                }
                 continue;
             }
             Action::LeaveTab { page, left } => {
@@ -610,8 +1135,74 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
             }
         };
         let pages = follower.pages();
-        let Some(page) = pages.get(index) else { continue };
+        let page = match &at {
+            // Para achar a barra, qualquer aba da janela serve.
+            At::Tab(i) => pages.get(*i).or(pages.last().filter(|_| matches!(action, Action::Press { .. } | Action::Fold { .. }))).cloned(),
+            At::Popup(key) if absent.as_ref().is_some_and(|a| a.is_empty() || a == key) => None,
+            At::Popup(key) => {
+                let known = near.as_ref().filter(|(k, _)| k == key).map(|(_, sid)| sid.as_str());
+                let found = follower.popup(key, known).await;
+                near = found.as_ref().map(|p| (key.clone(), p.session_id.clone()));
+                if let Some(p) = found.as_ref().filter(|p| ready.as_ref() != Some(&p.session_id)) {
+                    grown(&f, &p.session_id).await;
+                    ready = Some(p.session_id.clone());
+                }
+                absent = found.is_none().then(|| key.clone());
+                // Saiu, ou pausou, enquanto ele abria.
+                if follower.out.load(Relaxed) || control.paused.load(Relaxed) {
+                    f.release_popups();
+                }
+                found
+            }
+        };
+        let Some(page) = &page else { continue };
         let sid = Some(page.session_id.as_str());
+        match &action {
+            Action::Press { page: at, spot, stops, before, extensions } => {
+                late.store(true, Relaxed);
+                let same = pages.get(*at).is_some_and(|p| p.target_id == page.target_id);
+                let ok = follower.press(page, same, spot.clone(), *stops, before.clone(), extensions.clone()).await;
+                if spot.walk().is_none() {
+                    done = ok;
+                    absent = (!ok).then(String::new);
+                }
+                continue;
+            }
+            Action::Fold { what, .. } => {
+                let Ok(window) = window_of(&f, &page.target_id, &page.session_id).await else { continue };
+                if f.cdp.is_firefox() {
+                    continue;
+                }
+                let mine = follower.opened.lock().unwrap().clone();
+                if *what == Folded::Menu {
+                    bar::fold(window, &[]);
+                } else if *what == Folded::Itself {
+                    // Nesta conta ele pode ainda não ter terminado o que se pediu.
+                    closing.spawn(async move {
+                        let open = tokio::task::spawn_blocking(move || bar::popups(window)).await.unwrap_or_default();
+                        tokio::time::sleep(ORPHAN_LIMIT).await;
+                        bar::close(&bar::bubbles(window).into_iter().filter(|b| open.contains(b) || mine.contains(b)).collect::<Vec<_>>());
+                    });
+                } else {
+                    bar::fold(window, &mine);
+                    // O de uma extensão pode ainda estar para aparecer aqui.
+                    late = Arc::new(AtomicBool::new(false));
+                    let stop = late.clone();
+                    closing.spawn_blocking(move || {
+                        for _ in 0..15 {
+                            std::thread::sleep(Duration::from_millis(100));
+                            let open = bar::popups(window);
+                            if stop.load(Relaxed) {
+                                return;
+                            }
+                            bar::close(&open);
+                        }
+                    });
+                }
+                continue;
+            }
+            _ => {}
+        }
         if !out && (focused.as_ref() != Some(&page.session_id) || !f.emulates_focus(&page.session_id)) {
             follower.focus(&page.session_id);
             focused = Some(page.session_id.clone());
@@ -637,7 +1228,7 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
                 };
                 let (x, y) = (x * w, y * h);
                 if kind == "mousePressed" {
-                    hold = land(&f, page, x, y, &ev).await.map(|(to, at_x, at_y)| (to, at_x - x, at_y - y));
+                    hold = land(&f, page, matches!(at, At::Popup(_)), x, y, &ev).await.map(|(to, at_x, at_y)| (to, at_x - x, at_y - y));
                     // Saiu do sincronizador enquanto a página não respondia.
                     if follower.out.load(Relaxed) {
                         hold = None;
@@ -677,8 +1268,11 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
                     let _ = f.act(&at, &format!("choose({}, true)", json!(value))).await;
                 }
             }
-            Action::Navigate { url, .. } => {
-                let _ = f.go(&page.session_id, &url);
+            Action::Navigate { url, again, .. } => {
+                // O item de voltar do menu, repetido aqui, já leva até lá.
+                if !(again && done && comes_back(&f, &page.session_id, &url).await) {
+                    let _ = f.go(&page.session_id, &url);
+                }
             }
             Action::CloseTab { .. } => {
                 // Nunca fecha a última aba: isso encerraria a janela toda.
@@ -692,20 +1286,47 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
             Action::Show { .. } => {
                 let _ = f.cdp.send("Target.activateTarget", json!({"targetId": page.target_id}), None);
             }
-            Action::Open | Action::LeaveTab { .. } => {}
+            Action::Open | Action::Born { .. } | Action::LeaveTab { .. } | Action::Press { .. } | Action::Fold { .. } => {}
         }
     }
 }
 
+/// Espera a aba voltar sozinha a um endereço digitado. Devolve se voltou.
+async fn comes_back(f: &Session, sid: &str, url: &str) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        let Ok(h) = f.cdp.call("Page.getNavigationHistory", json!({}), Some(sid)).await else { return false };
+        let now = h["currentIndex"].as_u64().and_then(|i| h["entries"][i as usize]["userTypedURL"].as_str());
+        if now == Some(url) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Um balão de extensão nasce minúsculo e cresce com o que tem dentro: até lá, um clique cairia fora dele.
+async fn grown(f: &Session, sid: &str) {
+    let (started, mut last) = (Instant::now(), Value::Null);
+    while started.elapsed() < Duration::from_secs(3) {
+        let now = f.cdp.eval(sid, "document.readyState === 'complete' && [innerWidth, innerHeight].join()").await.unwrap_or_default();
+        if now.is_string() && now == last {
+            return;
+        }
+        last = now;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
 /// Onde fica, nesta janela, o elemento em que se clicou na principal. `None` deixa valer a posição. Uma página
-/// que ainda está abrindo ganha um tempo: cada janela pode ter uma internet diferente.
-async fn land(f: &Session, page: &Page, x: f64, y: f64, ev: &Value) -> Option<(String, f64, f64)> {
+/// que ainda está abrindo ganha um tempo: cada janela pode ter uma internet diferente. Um balão de extensão se monta aos poucos.
+async fn land(f: &Session, page: &Page, popup: bool, x: f64, y: f64, ev: &Value) -> Option<(String, f64, f64)> {
     let selector = ev["s"].as_str()?;
     let started = Instant::now();
     loop {
-        let waiting = f.is_loading(page) && started.elapsed() < Duration::from_secs(8);
+        let waiting = (popup || f.is_loading(page)) && started.elapsed() < Duration::from_secs(if popup { 3 } else { 8 });
         // Pronta e carregando ao mesmo tempo é a página antiga, que está para sair.
-        if waiting && f.cdp.eval(&page.session_id, "document.readyState").await.is_ok_and(|s| s == "complete") {
+        if waiting && !popup && f.cdp.eval(&page.session_id, "document.readyState").await.is_ok_and(|s| s == "complete") {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         }
@@ -799,12 +1420,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn o_que_ja_estava_no_historico() {
+        let entry = |id: i64, url: &str| json!({"id": id, "transitionType": if url.is_empty() { "link" } else { "typed" }, "userTypedURL": url});
+        let at = |index: usize, entries: &[Value]| json!({"currentIndex": index, "entries": entries});
+        let (a, b, link, c) = (entry(1, "https://a.com/"), entry(2, "https://b.com/"), entry(3, ""), entry(4, "https://c.com/"));
+        let some = |url: &str, was_there: bool| Some((Some(url.to_string()), was_there));
+        let mut p = Past::default();
+        assert_eq!(p.visit(&at(0, std::slice::from_ref(&a))), some("https://a.com/", false));
+        assert_eq!(p.visit(&at(1, &[a.clone(), b.clone()])), some("https://b.com/", false));
+        // A página troca o próprio endereço: não é outro pedido.
+        assert_eq!(p.visit(&at(1, &[a.clone(), b.clone()])), Some((None, false)));
+        assert_eq!(p.visit(&at(2, &[a.clone(), b.clone(), link.clone()])), Some((None, false)));
+        // Voltar, voltar de novo e avançar.
+        assert!(p.visit(&at(1, &[a.clone(), b.clone(), link.clone()])).unwrap().1);
+        assert_eq!(p.visit(&at(0, &[a.clone(), b.clone(), link.clone()])), some("https://a.com/", true));
+        assert_eq!(p.visit(&at(2, &[a.clone(), b, link])), Some((None, true)));
+        // Um endereço novo, mesmo logo depois de voltar.
+        assert_eq!(p.visit(&at(1, &[a.clone(), c.clone()])), some("https://c.com/", false));
+        // Sem ter visto o começo, o que vem depois na lista mostra que se voltou.
+        assert_eq!(Past::default().visit(&at(0, &[a, c])), some("https://a.com/", true));
+        // O Firefox não numera.
+        let fox = json!({"currentIndex": 0, "entries": [{"transitionType": "typed", "userTypedURL": "https://a.com/"}]});
+        let mut p = Past::default();
+        assert_eq!((p.visit(&fox), p.visit(&fox)), (some("https://a.com/", false), some("https://a.com/", false)));
+    }
+
+    #[tokio::test]
+    async fn copiar_pelo_menu_nao_se_repete() {
+        let (tx, mut events) = broadcast::channel(8);
+        let (click, control) = (Click::on("MenuItemView"), Control::default());
+        let say = |t: &str| { let _ = tx.send(PageEvent::Input { session: "a".into(), payload: json!({"t": t}).to_string() }); };
+        for (what, answer) in [("cut", (true, Some("a".into()))), ("paste", (true, None)), ("move", (false, None))] {
+            let mut waiting = VecDeque::new();
+            say("down");
+            say(what);
+            assert_eq!(copies(&click, &mut events, &mut waiting, &control).await, answer, "{what}");
+            assert_eq!(waiting.len(), 2, "os avisos lidos continuam na fila");
+        }
+    }
+
+    #[test]
     fn clique_em_iframe_usa_a_posicao_na_tela() {
         let (mut origin, mut size) = (None, (1.0, 1.0));
         let frame = json!({"t":"down","sx":350.0,"sy":400.0});
-        assert!(translate(&frame, 0, &mut origin, &mut size).is_none(), "sem referência ainda");
-        translate(&json!({"t":"move","sx":110.0,"sy":220.0,"x":10.0,"y":20.0,"w":1000.0,"h":500.0}), 0, &mut origin, &mut size);
-        match translate(&frame, 0, &mut origin, &mut size) {
+        assert!(translate(&frame, At::Tab(0), &mut origin, &mut size).is_none(), "sem referência ainda");
+        translate(&json!({"t":"move","sx":110.0,"sy":220.0,"x":10.0,"y":20.0,"w":1000.0,"h":500.0}), At::Tab(0), &mut origin, &mut size);
+        match translate(&frame, At::Tab(0), &mut origin, &mut size) {
             Some(Action::Mouse { x, y, kind, .. }) => assert_eq!((x, y, kind), (0.25, 0.4, "mousePressed")),
             other => panic!("{other:?}"),
         }
@@ -818,8 +1479,8 @@ mod tests {
         assert_eq!(difference(&master, 1, &[page("https://loja.com/"), page("https://y.com/")]).unwrap(), "está em y.com");
         assert_eq!(difference(&master, 0, &[page("https://loja.com/")]).unwrap(), "1 abas; a principal tem 2");
         let o = SyncOptions { keyboard: false, scroll: false, ..Default::default() };
-        let mouse = |kind| Action::Mouse { page: 0, kind, x: 0.0, y: 0.0, ev: json!({}) };
-        assert!(!allowed(&Action::Text { page: 0, text: "a".into() }, &o) && !allowed(&mouse("mouseWheel"), &o) && allowed(&mouse("mousePressed"), &o));
+        let mouse = |kind| Action::Mouse { at: At::Tab(0), kind, x: 0.0, y: 0.0, ev: json!({}) };
+        assert!(!allowed(&Action::Text { at: At::Tab(0), text: "a".into() }, &o) && !allowed(&mouse("mouseWheel"), &o) && allowed(&mouse("mousePressed"), &o));
     }
 
     #[test]

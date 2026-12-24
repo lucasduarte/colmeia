@@ -1,5 +1,6 @@
 import { Copy, Crown, ExternalLink, Eye, EyeOff, FolderDown, GalleryThumbnails, Grid3x3, HeartPulse, LayoutGrid, Layers, Layers2, Leaf, List, Minus, MonitorOff, Pause, Play, RefreshCw, Square, SquareStack, Unlink } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Avatar } from '../Avatar';
 import { EcoButton, EcoDialog, EcoTag, type EcoTarget } from '../Eco';
 import { HiddenNote, HiddenTag, HideButton } from '../Hide';
 import { KitBar, KitDialog } from '../Kits';
@@ -85,7 +86,7 @@ export function Windows({ start }: { start?: string }) {
               return (
                 <li key={p.id}>
                   <input type="checkbox" aria-label={t('Incluir {name}', { name: p.name })} checked={!off.has(p.id)} onChange={() => toggle(p.id)} />
-                  <i className="hex on" style={{ '--c': p.color } as React.CSSProperties} />
+                  <Avatar p={p} />
                   <span className="grow clip"><b>{p.name}</b> <Unread pages={s.pages} /><small>{s.pages.length > 1 ? t('{page} e mais {n}', { page, n: s.pages.length - 1 }) : page}</small>{sync?.lost[p.id] && <small className="warn">{t('Fora do passo: {reason}', { reason: sync.lost[p.id] })}</small>}</span>
                   <LocalTag p={p} />
                   <EcoTag p={p} tabs={s.pages} />
@@ -142,7 +143,7 @@ export function Windows({ start }: { start?: string }) {
   );
 }
 
-const REPEATS = [['mouse', t('Cliques')], ['scroll', t('Rolagem')], ['keyboard', t('Teclado')], ['urls', t('Endereços')], ['tabs', t('Abas')]] as const;
+const REPEATS = [['mouse', t('Cliques'), t('Nas páginas, nos botões do navegador e nas extensões')], ['scroll', t('Rolagem'), ''], ['keyboard', t('Teclado'), ''], ['urls', t('Endereços'), ''], ['tabs', t('Abas'), '']] as const;
 
 /** Vale na hora, mesmo com a sincronia ligada. */
 function SyncSettings() {
@@ -154,7 +155,7 @@ function SyncSettings() {
   const input = (i: 0 | 1, label: string) => <input type="number" min={0} max={10000} step={50} aria-label={label} value={delay[i]} onBlur={apply} onChange={(e) => setDelay(delay.map((d, j) => (j === i ? Math.max(0, Math.round(+e.target.value)) : d)))} />;
   return (
     <>
-      <div className="chips">{REPEATS.map(([k, label]) => <button key={k} type="button" className="chip big" aria-pressed={s[k]} onClick={() => change({ [k]: !s[k] })}>{label}</button>)}</div>
+      <div className="chips">{REPEATS.map(([k, label, hint]) => <button key={k} type="button" className="chip big" title={hint || undefined} aria-pressed={s[k]} onClick={() => change({ [k]: !s[k] })}>{label}</button>)}</div>
       <span className="inline" title={t('Cada janela espera um tempo sorteado neste intervalo antes de repetir')}>{rich('Atraso de {min} a {max} ms', { min: input(0, t('Atraso mínimo em milissegundos')), max: input(1, t('Atraso máximo em milissegundos')) })}</span>
     </>
   );

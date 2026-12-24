@@ -262,6 +262,11 @@ impl Store {
         open_account(&mut p);
         Ok(p)
     }
+    /// O nome, a cor e o número do avatar, sem abrir a senha da conta: é perguntado o tempo todo.
+    pub(crate) fn face(&self, id: &str) -> Option<(String, String, u32)> {
+        let p: Profile = self.get("profile", id).ok()??;
+        Some((p.name, p.color, crate::avatar::seed_of(p.avatar, &p.id)))
+    }
     pub fn save_profile(&self, p: &Profile) -> Result<()> {
         self.save_profiles(std::slice::from_ref(p))
     }

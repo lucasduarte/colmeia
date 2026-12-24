@@ -58,7 +58,8 @@
   on('keyup', (e) => { if (!e.isComposing && e.key !== 'Dead' && !printable(e)) key('keyup', e); });
   on('keypress', (e) => { if (e.key.length === 1 && e.key >= ' ' && !e.ctrlKey) send({ t: 'text', s: e.key }); });
   on('compositionend', (e) => { if (e.data) send({ t: 'text', s: e.data }); });
-  on('paste', (e) => { const s = e.clipboardData && e.clipboardData.getData('text/plain'); if (s) send({ t: 'text', s }); });
+  on('paste', (e) => send({ t: 'paste', s: e.clipboardData?.getData('text/plain') || '' }));
+  on('cut', () => send({ t: 'cut' }));
   on('input', (e) => {
     const f = e.composedPath()[0];
     if (f?.tagName !== 'SELECT') return;

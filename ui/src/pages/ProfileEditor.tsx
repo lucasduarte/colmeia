@@ -1,6 +1,7 @@
 import { open as pickFile } from '@tauri-apps/plugin-dialog';
-import { Copy, Dices, FolderOpen, Lock, LockOpen } from 'lucide-react';
+import { Copy, Dices, FolderOpen, Lock, LockOpen, Shuffle } from 'lucide-react';
 import { useState } from 'react';
+import { Avatar } from '../Avatar';
 import { ColorField } from '../ColorField';
 import { EcoFps, LIMITS } from '../Eco';
 import { ExtensionIcon, hasExtension } from '../ExtensionIcon';
@@ -100,6 +101,9 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
         <Field label={t('Grupo')}><select value={p.groupId ?? ''} onChange={(e) => set({ groupId: e.target.value || null })}><option value="">{t('Sem grupo')}</option>{data.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
         <Field label={t('Motor')} hint={p.local ? t('Um perfil local abre sempre no {browser}, de onde veio.', { browser: browserOf(p.local) }) : t('Ao trocar, os logins vão junto; o resto dos dados fica guardado no motor anterior.')}><select disabled={!!p.local} value={p.engineId ?? ''} onChange={(e) => set({ engineId: e.target.value || null })}><option value="">{standard ? t('Padrão ({engine})', { engine: engineName(standard) }) : t('Padrão')}</option>{lost && <option value={lost}>{t('Motor não instalado')}</option>}{data.engines.map((e) => <option key={e.id} value={e.id}>{engineName(e)}</option>)}</select></Field>
         <ColorField value={p.color} onChange={(color) => set({ color })} />
+        <div className="field"><span>{t('Avatar')}</span>
+          <div className="row"><Avatar p={p} size={72} /><Button icon={<Shuffle size={15} />} onClick={() => attempt(async () => { const avatar = await call<number>('new_avatar'); setP((now) => ({ ...now, avatar })); })}>{t('Gerar outro')}</Button></div>
+        </div>
         <Field label={t('Status')}><select value={p.statusId ?? ''} onChange={(e) => set({ statusId: e.target.value || null })}><option value="">{t('Sem status')}</option>{data.statuses.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         <Field label={t('Etiquetas')} hint={t('Separe por vírgula.')}><input value={tags} placeholder={t('br, principal')} onChange={(e) => setTags(e.target.value)} /></Field>
         <Field label={t('Anotações')}><textarea rows={4} value={p.notes} onChange={(e) => set({ notes: e.target.value })} /></Field>

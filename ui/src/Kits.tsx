@@ -1,5 +1,6 @@
 import { Layers2, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { Avatar } from './Avatar';
 import { gap, list, locale, plural, t } from './lang';
 import { call, useApp } from './store';
 import type { Kit } from './types';
@@ -45,7 +46,7 @@ export function KitDialog({ kit, ids, onClose }: { kit?: Kit; ids: string[]; onC
     <Dialog title={kit ? t('Conjunto {name}', { name: kit.name }) : t('Salvar conjunto')} onClose={onClose} footer={<>{kit && <Button kind="ghost" icon={<Trash2 size={15} />} onClick={() => setLeaving(true)}>{t('Apagar')}</Button>}<span className="grow" /><Button onClick={onClose}>{t('Cancelar')}</Button><Button kind="primary" disabled={!name.trim() || !chosen.length} onClick={save}>{t('Salvar')}</Button></>}>
       <Field label={t('Nome')}><input autoFocus value={name} placeholder={t('Loja, Jogos da noite…')} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && name.trim() && chosen.length) save(); }} /></Field>
       <fieldset className="field"><legend>{t('Perfis')}</legend>
-        <div className="kit-list">{profiles.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={picked.includes(p.id)} onChange={() => toggle(p.id)} /><i className="hex on" style={{ '--c': p.color } as React.CSSProperties} /><span className="clip grow">{p.name}</span>{windows.has(p.id) && <small className="dim">{t('aberto')}</small>}</label>)}</div>
+        <div className="kit-list">{profiles.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={picked.includes(p.id)} onChange={() => toggle(p.id)} /><Avatar p={p} size={20} /><span className="clip grow">{p.name}</span>{windows.has(p.id) && <small className="dim">{t('aberto')}</small>}</label>)}</div>
       </fieldset>
       <p className="note">{seen === 0 ? t('Nenhum destes está aberto agora.') : seen === 1 ? t('O lugar e o tamanho de uma janela aberta ficam guardados como estão agora.') : plural(seen, 'O lugar e o tamanho de {n} janela aberta ficam guardados como estão agora.', 'O lugar e o tamanho de {n} janelas abertas ficam guardados como estão agora.')}{seen < chosen.length && `${gap()}${kit ? t('Quem está fechado mantém o lugar que já tinha.') : t('Quem está fechado abre onde o navegador escolher: para guardar o lugar, abra e salve de novo.')}`}</p>
       {leaving && <Confirm title={t('Apagar o conjunto {name}?', { name: kit!.name })} action={t('Apagar')} onClose={() => setLeaving(false)} onConfirm={async () => { if (await attempt(() => call('delete_kit', { id: kit!.id }), t('Conjunto apagado'))) onClose(); }}><p>{t('Os perfis continuam na lista, com os dados deles.')}</p></Confirm>}

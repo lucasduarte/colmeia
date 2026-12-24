@@ -1480,5 +1480,12 @@
  "Próxima##link do site": "Siguiente",
  "Marcado para {when}, todo dia.": "Programado para el {when}, todos los días.",
  "Normal##lista": "Normal",
- "Nome da variável": "Nombre de la variable"
+ "Nome da variável": "Nombre de la variable",
+ "Nas páginas, nos botões do navegador e nas extensões": "En las páginas, los botones del navegador y las extensiones",
+ "Automática: uma diferente para cada um": "Automático: uno diferente para cada uno",
+ "Automática: diferente das outras": "Automático: diferente de los demás",
+ "Avatar": "Avatar",
+ "Gerar outro": "Generar otro",
+ "Mostrar o perfil na janela do navegador": "Mostrar el perfil en la ventana del navegador",
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "El avatar, el nombre y el color aparecen en la parte superior de la ventana, junto a los botones de minimizar y cerrar. Los sitios no los ven."
 }

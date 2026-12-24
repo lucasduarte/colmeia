@@ -58,6 +58,8 @@ export interface Profile {
   lock: object | null;
   notes: string;
   color: string;
+  /** Número de que sai o desenho; 0 usa o id. */
+  avatar: number;
   position: number;
   fingerprint: Fingerprint;
   extensionIds: string[];
@@ -156,7 +158,7 @@ export interface Settings {
   language: Lang;
   defaultEngineId: string | null; apiEnabled: boolean; apiPort: number; apiToken: string;
   backupDir: string; backupEveryHours: number; backupKeep: number; backupPassword: string;
-  lastBackupAt: string | null; windowGap: number; guardCountry: boolean; braveSavesProxy: boolean; closeToTray: boolean;
+  lastBackupAt: string | null; windowGap: number; guardCountry: boolean; namePlate: boolean; braveSavesProxy: boolean; closeToTray: boolean;
   hookUrl: string;
   /** Limita a `autoEcoFps` os navegadores que não estão na frente. */
   autoEco: boolean; autoEcoFps: number;

@@ -1,6 +1,7 @@
 //! Um navegador aberto: processo, conexão de controle, abas e cookies.
 
 use crate::{
+    bar::Walk,
     ahead, bidi,
     cdp::{Cdp, CdpEvent, silent, Reply},
     cookies, desk,
@@ -22,7 +23,7 @@ use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     future::Future,
     path::{Path, PathBuf},
@@ -156,6 +157,11 @@ pub struct Session {
     pub events: broadcast::Sender<PageEvent>,
     pages: Mutex<Vec<Page>>,
     frames: Mutex<Vec<Frame>>,
+    /// Os balões e painéis de extensões que o sincronizador acompanha. Não são abas.
+    popups: Mutex<Vec<Page>>,
+    /// Os que se pediu para acompanhar e ainda não foram anunciados.
+    popups_asked: Mutex<HashMap<String, bool>>,
+    finding_popups: tokio::sync::Mutex<()>,
     /// Sessões que o navegador abriu e ainda não encerrou. Uma aba pode sumir enquanto é preparada.
     attached: Mutex<HashSet<String>>,
     /// Quadros e workers que já receberam a identidade, pelo alvo. Os de uma página guardada na memória voltam em outra sessão.
@@ -416,6 +422,9 @@ impl Session {
             events: broadcast::channel(4096).0,
             pages: Default::default(),
             frames: Default::default(),
+            popups: Default::default(),
+            popups_asked: Default::default(),
+            finding_popups: Default::default(),
             attached: Default::default(),
             prepared: Default::default(),
             context: Default::default(),
@@ -456,7 +465,7 @@ impl Session {
         tokio::spawn(watch_use(session.clone()));
         let attending = ahead::spawn(attend(session.clone(), Arc::new(l.resolved), events));
         // Ao se reiniciar, o Firefox perde a pasta da linha de comando. O motor dele é o Camoucat, que não é o navegador de ninguém.
-        let mark = if is_firefox { l.engine.path.replace('/', "\\") } else { data.to_string_lossy().into_owned() };
+        let mark = if is_firefox { l.engine.path.clone() } else { data.to_string_lossy().into_owned() };
         tokio::spawn(run(session.clone(), attending, child, (data.clone(), mark), exit_tx, on_exit));
 
         let extensions: &[(String, PathBuf)] = if is_firefox || flagged { &[] } else { &ext_dirs };
@@ -534,7 +543,7 @@ impl Session {
         let (mut left, mut pins, mut rest) = (pinned.to_vec(), vec![], vec![]);
         for (i, url) in urls.into_iter().enumerate() {
             let target = if i == 0 {
-                self.cdp.send("Page.navigate", json!({"url": url, "transitionType": OPENED}), Some(&first.session_id))?;
+                self.send_to(&first, &url)?;
                 first.target_id.clone()
             } else {
                 let target = self.new_tab(&url, json!({"background": true})).await?;
@@ -662,7 +671,7 @@ impl Session {
     ///
     /// Ela nasce vazia e só navega depois de preparada: criada já no endereço, com o computador ocupado, o navegador diz que a
     /// segurou, mas a página chega a rodar antes de a identidade valer. No Firefox a identidade é do navegador inteiro.
-    pub async fn open_tab(&self, url: &str, how: Value) -> Result<String> {
+    pub async fn open_tab(self: &Arc<Self>, url: &str, how: Value) -> Result<String> {
         let target = self.new_tab(url, how).await?;
         self.fill_tab(&target, url).await?;
         Ok(target)
@@ -674,8 +683,27 @@ impl Session {
         Ok(self.cdp.call("Target.createTarget", how, None).await?["targetId"].as_str().context(t!("a aba não abriu"))?.to_string())
     }
 
+    /// Guarda para onde uma aba ainda em branco vai: com uma conexão lenta, o perfil pode fechar antes de a página entrar.
+    fn note_wanted(&self, target: &str, url: Option<&str>) {
+        self.pages.lock().unwrap().iter_mut().filter(|p| p.target_id == target).for_each(|p| p.wanted = url.map(String::from));
+    }
+
+    /// Leva uma aba nova ao endereço dela. O retorno diz se a página entrou.
+    fn send_to(self: &Arc<Self>, page: &Page, url: &str) -> Result<JoinHandle<bool>> {
+        self.note_wanted(&page.target_id, Some(url));
+        let gone = self.cdp.send("Page.navigate", json!({"url": url, "transitionType": OPENED}), Some(&page.session_id))?;
+        let (s, target) = (self.clone(), page.target_id.clone());
+        Ok(tokio::spawn(async move {
+            match gone.wait(Duration::from_secs(120)).await {
+                // Era um arquivo para baixar: a aba fica vazia, e não é para baixar de novo a cada abertura.
+                Ok(r) if r["errorText"] == "net::ERR_ABORTED" => { s.note_wanted(&target, None); false }
+                r => r.is_ok(),
+            }
+        }))
+    }
+
     /// A segunda metade: espera a identidade valer e vai ao endereço.
-    async fn fill_tab(&self, target: &str, url: &str) -> Result<()> {
+    async fn fill_tab(self: &Arc<Self>, target: &str, url: &str) -> Result<()> {
         let begun = Instant::now();
         let page = loop {
             if let Some(p) = self.pages().into_iter().find(|p| p.target_id == target) {
@@ -684,11 +712,15 @@ impl Session {
             ensure!(begun.elapsed() < Duration::from_secs(90) && !self.cdp.is_closed(), "a aba não abriu");
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
-        if url != "about:blank" && !self.cdp.is_firefox() {
-            let gone = self.cdp.send("Page.navigate", json!({"url": url, "transitionType": OPENED}), Some(&page.session_id))?;
-            let cdp = self.cdp.clone();
+        if self.cdp.is_firefox() {
+            // Já nasceu a caminho, e talvez já se saiba no que deu.
+            if page.url == "about:blank" && page.wanted.is_none() && url != page.url {
+                self.note_wanted(target, Some(url));
+            }
+        } else if url != "about:blank" {
+            let (gone, cdp) = (self.send_to(&page, url)?, self.cdp.clone());
             tokio::spawn(async move {
-                if gone.wait(Duration::from_secs(120)).await.is_err() {
+                if !gone.await.unwrap_or(false) {
                     return;
                 }
                 // Sem isto, Voltar levaria à página vazia. Enquanto a nova está entrando, o navegador recusa os dois pedidos.
@@ -716,6 +748,87 @@ impl Session {
         let mut all: Vec<String> = self.pages().into_iter().map(|p| p.session_id).collect();
         all.extend(self.frames.lock().unwrap().iter().map(|f| f.session.clone()));
         all
+    }
+
+    #[doc(hidden)]
+    pub fn popups(&self) -> Vec<Page> {
+        self.popups.lock().unwrap().clone()
+    }
+
+    /// Procura os balões e painéis de extensões abertos e passa a acompanhá-los. O navegador não avisa quando um abre, e um balão
+    /// acompanhado não se fecha mais ao clicar fora dele.
+    pub(crate) async fn find_popups(&self) -> Result<Vec<Page>> {
+        if self.cdp.is_firefox() {
+            return Ok(vec![]);
+        }
+        let _one = self.finding_popups.lock().await;
+        let list = self.cdp.call("Target.getTargets", json!({"filter": [{"type": "page"}]}), None).await?;
+        for t in list["targetInfos"].as_array().into_iter().flatten() {
+            let (target, url) = (t["targetId"].as_str().unwrap_or("").to_string(), t["url"].as_str().unwrap_or("").to_string());
+            // Uma aba já está acompanhada desde que nasceu.
+            if t["attached"] == true || !url.starts_with("chrome-extension://") {
+                continue;
+            }
+            // Quem o põe na lista é o aviso de que foi acompanhado: ele pode se fechar logo em seguida, e o fim viria antes da resposta.
+            self.popups_asked.lock().unwrap().insert(target.clone(), true);
+            if self.cdp.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await.is_err() {
+                self.popups_asked.lock().unwrap().remove(&target);
+            }
+            // O aviso já chegou, mas quem o lê é outra tarefa.
+            for _ in 0..40 {
+                if !self.popups_asked.lock().unwrap().contains_key(&target) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        Ok(self.popups())
+    }
+
+    pub(crate) fn release_popups(&self) {
+        // Os que ainda não responderam são soltos ao responder.
+        self.popups_asked.lock().unwrap().values_mut().for_each(|wanted| *wanted = false);
+        for p in std::mem::take(&mut *self.popups.lock().unwrap()) {
+            let _ = self.cdp.send("Target.detachFromTarget", json!({"sessionId": p.session_id}), None);
+        }
+    }
+
+    /// As extensões do perfil: o código e o nome, que pode mudar com a língua. `None` se o navegador não conta.
+    pub(crate) async fn extensions(&self) -> Option<Vec<(String, String)>> {
+        let all = self.cdp.call("Extensions.getExtensions", json!({}), None).await.ok()?;
+        let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+        // A que o app usa para silenciar abas entra e sai conforme o som.
+        let own = self.data_dir.join("som");
+        let mut found: Vec<_> = all["extensions"].as_array()?.iter().filter(|e| e["path"].as_str().is_none_or(|p| Path::new(p) != own)).map(|e| (text(&e["id"]), text(&e["name"]))).collect();
+        // O navegador só conta as que o app pôs. As da loja têm cada uma a sua pasta.
+        for dir in std::fs::read_dir(self.data_dir.join("Default/Extensions")).into_iter().flatten().flatten() {
+            let id = dir.file_name().to_string_lossy().to_string();
+            if id.len() == 32 && !found.iter().any(|(f, _)| *f == id) {
+                found.push((id, String::new()));
+            }
+        }
+        found.sort();
+        Some(found)
+    }
+
+    /// Volta, avança, recarrega ou para de carregar sem a barra.
+    pub(crate) async fn walk(&self, sid: &str, to: Walk) -> Result<()> {
+        let step = match to {
+            Walk::Stop if self.cdp.is_firefox() => return Ok(()),
+            Walk::Stop => return self.cdp.call("Page.stopLoading", json!({}), Some(sid)).await.map(drop),
+            Walk::Reload => return self.cdp.call("Page.reload", json!({}), Some(sid)).await.map(drop),
+            Walk::Back => -1,
+            Walk::Forward => 1,
+        };
+        if self.cdp.is_firefox() {
+            return self.cdp.call("Colmeia.walk", json!({"delta": step}), Some(sid)).await.map(drop);
+        }
+        let h = self.cdp.call("Page.getNavigationHistory", json!({}), Some(sid)).await?;
+        let at = usize::try_from(h["currentIndex"].as_i64().unwrap_or(0) + step).ok();
+        if let Some(id) = at.and_then(|i| h["entries"][i]["id"].as_i64()) {
+            self.cdp.call("Page.navigateToHistoryEntry", json!({"entryId": id}), Some(sid)).await?;
+        }
+        Ok(())
     }
 
     /// Sessão do quadro, se ele tiver uma própria.
@@ -1086,9 +1199,10 @@ impl Session {
         let mut pages = self.pages.lock().unwrap();
         let Some(p) = pages.iter_mut().find(|p| info["targetId"] == p.target_id.as_str()) else { return };
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
-        p.wanted = info["wantedUrl"].as_str().map(String::from);
         p.private |= info["private"] == true;
         let (title, url) = (text(&info["title"]), text(&info["url"]));
+        // O Firefox diz para onde a aba vai. Sem isso, vale o que o app pediu, até a página entrar.
+        p.wanted = info["wantedUrl"].as_str().map(String::from).or(p.wanted.take().filter(|_| url.is_empty() || url == "about:blank"));
         let (retitled, moved) = (p.title != title, p.url != url);
         (p.title, p.url) = (title, url);
         let (target, sid) = (p.target_id.clone(), p.session_id.clone());
@@ -1109,7 +1223,12 @@ impl Session {
     pub fn is_loading(&self, page: &Page) -> bool {
         // Um bloqueador pode impedir a aba nova; não espera por ela para sempre.
         self.opening.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-            || self.loading.lock().unwrap().iter().any(|(sid, frame)| *sid == page.session_id && *frame == page.target_id)
+            || self.is_busy(page)
+    }
+
+    /// Só a própria página: é quando o botão de recarregar vira o de parar.
+    pub(crate) fn is_busy(&self, page: &Page) -> bool {
+        self.loading.lock().unwrap().iter().any(|(sid, frame)| *sid == page.session_id && *frame == page.target_id)
     }
 
     /// Enquanto o retorno existir, avisos da página ("alert", "confirm") são aceitos sozinhos:
@@ -1212,8 +1331,10 @@ async fn finish(pid: u32, group: &Job, mark: &str, limit: Duration) -> bool {
 
 /// Se o processo é deste perfil: `true` para o navegador em si, `false` para os de apoio dele.
 fn is_main(line: &str, mark: &str) -> Option<bool> {
-    let line = line.to_lowercase();
-    line.contains(&mark.to_lowercase()).then(|| !line.contains("--type=") && !line.contains("-contentproc"))
+    // O Firefox repete o caminho como foi chamado, e um motor adicionado à mão pode ter vindo com a outra barra.
+    let plain = |t: &str| t.to_lowercase().replace('/', "\\");
+    let line = plain(line);
+    line.contains(&plain(mark)).then(|| !line.contains("--type=") && !line.contains("-contentproc"))
 }
 
 /// Acompanha o navegador até ele fechar.
@@ -1345,6 +1466,16 @@ fn handle(s: &Arc<Session>, resolved: &Arc<Resolved>, ev: CdpEvent) {
     match ev.method.as_str() {
         "Target.attachedToTarget" => {
             let (sid, kind, target) = (text(&ev.params["sessionId"]), text(&info["type"]), text(&info["targetId"]));
+            let asked = s.popups_asked.lock().unwrap().remove(&target);
+            if let Some(wanted) = asked {
+                if wanted {
+                    let page = Page { target_id: target, session_id: sid, url: text(&info["url"]), title: String::new(), opener: None, wanted: None, private: false, own_eco: None, eco: 0, resting: false, muted: false };
+                    s.popups.lock().unwrap().push(page);
+                } else {
+                    let _ = s.cdp.send("Target.detachFromTarget", json!({"sessionId": sid}), None);
+                }
+                return;
+            }
             let (s, resolved, born) = (s.clone(), resolved.clone(), Instant::now());
             let (url, title) = (text(&info["url"]), text(&info["title"]));
             let opener = info["openerId"].as_str().map(String::from);
@@ -1399,6 +1530,7 @@ fn handle(s: &Arc<Session>, resolved: &Arc<Resolved>, ev: CdpEvent) {
             s.zone.gone(&sid);
             s.helper_gone(&sid);
             s.frames.lock().unwrap().retain(|f| f.session != sid);
+            s.popups.lock().unwrap().retain(|p| p.session_id != sid);
             s.loading.lock().unwrap().retain(|(l, _)| *l != sid);
             {
                 let (s, sid) = (s.clone(), sid.clone());
@@ -2169,7 +2301,7 @@ mod tests {
             let main = start(&job, 2, &format!("--user-data-dir={dir}"));
             let helper = start(&job, 60, &format!("--type=renderer --user-data-dir={dir}"));
             let other = start(&job, 60, r"--single-argument C:\outro\downloads\pagina.html");
-            let new = again.then(|| start(&job, 60, &format!("--restart --user-data-dir={dir}")));
+            let new = again.then(|| start(&job, 60, &format!("--restart --user-data-dir={}", dir.replace('\\', "/"))));
             assert_eq!(finish(main.id().unwrap(), &job, &data.to_string_lossy(), Duration::from_secs(20)).await, again);
             assert!(new.is_none_or(|n| wait_exit(n.id().unwrap(), quick)), "o reiniciado ficou");
             assert_eq!(wait_exit(helper.id().unwrap(), Duration::ZERO), again, "os de apoio saem sozinhos, menos os do reiniciado");

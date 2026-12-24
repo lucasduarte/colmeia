@@ -107,7 +107,7 @@ function RunCard({ run, latest }: { run: Run; latest: boolean }) {
             {Object.entries(p.data).map(([k, v]) => <small key={k} className="wrap">{k}{colon()}{show(v)}</small>)}
             {p.log.length > 0 && <details className="log"><summary>{plural(p.log.length, 'aviso', 'avisos')}</summary>{p.log.map((l, i) => <small key={i} className="wrap">{l}</small>)}</details>}
           </span>
-          <span className={p.status === 'error' ? 'warn' : 'dim'}>{p.status === 'running' ? (p.rows > 1 ? t('linha {row} de {rows}, passo {step}', { row: p.row, rows: p.rows, step: p.step }) : t('passo {step}', { step: p.step })) : STATUS[p.status]}</span>
+          <span className={p.status === 'error' ? 'warn' : 'dim'}>{p.status === 'running' ? (!p.step ? t('abrindo…') : p.rows > 1 ? t('linha {row} de {rows}, passo {step}', { row: p.row, rows: p.rows, step: p.step }) : t('passo {step}', { step: p.step })) : STATUS[p.status]}</span>
         </li>
       ))}</ul>
     </details>

@@ -49,7 +49,10 @@ pub struct Profile {
     pub launch_args: Vec<String>,
     /// Preenchido quando o perfil tem senha; os dados ficam cifrados no disco.
     pub lock: Option<Lock>,
+    /// Vazia ao criar pede uma que nenhum outro perfil tenha.
     pub color: String,
+    /// Número de que sai o desenho do avatar. 0, o dos perfis de antes, usa o id.
+    pub avatar: u32,
     /// Ordem manual na lista e na grade de janelas.
     pub position: i64,
     pub fingerprint: Fingerprint,
@@ -119,7 +122,8 @@ impl Default for Profile {
             download_dir: None,
             launch_args: vec![],
             lock: None,
-            color: "#e0a526".into(),
+            color: String::new(),
+            avatar: 0,
             position: 0,
             fingerprint: Fingerprint::default(),
             extension_ids: vec![],
@@ -627,6 +631,8 @@ pub struct Settings {
     pub window_gap: i32,
     /// Não abre sem confirmação um perfil cujo proxy passou a sair por outro país.
     pub guard_country: bool,
+    /// Mostra o nome, a cor e o avatar do perfil no alto da janela do navegador.
+    pub name_plate: bool,
     /// No Brave com proxy, não baixa os componentes dele, uns 40 MB em cada perfil novo.
     pub brave_saves_proxy: bool,
     /// Fechar a janela deixa o app na bandeja, com navegadores e agendamentos funcionando. Já teve outro nome, quando
@@ -731,6 +737,7 @@ impl Default for Settings {
             last_backup_at: None,
             window_gap: 6,
             guard_country: true,
+            name_plate: true,
             brave_saves_proxy: false,
             close_to_tray: true,
             tray_told: false,

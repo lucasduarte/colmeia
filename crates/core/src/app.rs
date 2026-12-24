@@ -2,12 +2,15 @@
 
 use crate::{
     automation::{self, Report, Run, RunBy, RunProfile},
+    avatar,
     backup::{self, BackupInfo, RestoreInfo, RestoreMode},
     blocklist::Blocklist,
     cookies,
     daily::{reminder_time, share_text, type_at_focus},
     desk, direct::{self, Direct}, engines, extensions, fingerprint, lang, layout, links,
     model::*,
+    palette::{self, Colors},
+    plate::{Plates, Who},
     recorder::Recorder,
     place::{self, Moved},
     proxy::{self, Filter, Forwarder, Route}, schedule,
@@ -50,6 +53,8 @@ pub struct App {
     pub(crate) events: broadcast::Sender<AppEvent>,
     pub(crate) running: Mutex<HashMap<String, Arc<Session>>>,
     opening: Mutex<HashSet<String>>,
+    /// Duas criações ao mesmo tempo escolheriam a mesma cor.
+    coloring: Mutex<()>,
     quitting: AtomicBool,
     /// Quando a pessoa mandou fechar cada perfil: o que estava na fila para abrir antes disso não abre mais.
     gave_up: Mutex<HashMap<String, Instant>>,
@@ -70,6 +75,8 @@ pub struct App {
     pub(crate) docking: tokio::sync::Mutex<()>,
     pub(crate) everyone: Arc<Everyone>,
     pub(crate) concealed: Mutex<Vec<crate::hide::Concealed>>,
+    /// Só existe depois que o primeiro navegador com janela abre.
+    plates: std::sync::OnceLock<Option<Plates>>,
     pub(crate) sync: tokio::sync::Mutex<Option<Sync>>,
     runs: Mutex<Vec<Active>>,
     /// Agendamentos que não puderam ser gravados e já tiveram o aviso.
@@ -264,6 +271,11 @@ fn check(p: &Profile) -> Result<()> {
     Ok(())
 }
 
+fn check_color(color: &str) -> Result<()> {
+    ensure!(palette::parse(color).is_some(), "a cor {color} não vale: use o formato #e0a526");
+    Ok(())
+}
+
 /// O que a pessoa acabou de escrever. O que já estava guardado não impede mexer no resto do perfil.
 fn check_typed(new: &Profile, old: &Profile) -> Result<()> {
     if new.start_urls != old.start_urls {
@@ -372,11 +384,13 @@ impl App {
             news: Mutex::new(news),
             direct: tokio::sync::watch::channel(Arc::new(Direct::new(&store.settings()?.direct_sites))).0,
             concealed: Default::default(),
+            plates: Default::default(),
             runs: Mutex::new(past_runs(&store.dir().join("results"))),
             store,
             events: broadcast::channel(1024).0,
             running: Default::default(),
             opening: Default::default(),
+            coloring: Default::default(),
             quitting: Default::default(),
             gave_up: Default::default(),
             closing: Default::default(),
@@ -407,6 +421,26 @@ impl App {
             payload["text"] = crate::plain::plain(text).into();
         }
         let _ = self.events.send(AppEvent { kind: kind.into(), payload });
+        if let ("sessions" | "profiles" | "settings", Some(Some(p))) = (kind, self.plates.get()) {
+            p.wake();
+        }
+    }
+
+    /// Põe o nome do perfil no alto das janelas dos navegadores, e daí em diante acompanha quem abre, fecha ou muda.
+    fn show_plates(self: &Arc<Self>) {
+        let app = Arc::downgrade(self);
+        let plates = self.plates.get_or_init(|| Plates::start(move || app.upgrade().map(|a| a.named_windows())));
+        if let Some(p) = plates {
+            p.wake();
+        }
+    }
+
+    fn named_windows(&self) -> Vec<Who> {
+        if !self.store.settings().is_ok_and(|s| s.name_plate) {
+            return vec![];
+        }
+        let open = self.open_sessions().into_iter().filter(|s| !s.headless);
+        open.filter_map(|s| self.store.face(&s.profile_id).map(|(name, color, avatar)| Who { pid: s.pid, name, color, avatar })).collect()
     }
 
     // Perfis -----------------------------------------------------------------
@@ -414,6 +448,10 @@ impl App {
     pub fn create_profiles(&self, template: Profile, count: usize) -> Result<Vec<Profile>> {
         ensure!((1..=500).contains(&count), "crie entre 1 e 500 perfis por vez");
         check(&Profile { name: "x".into(), ..template.clone() })?;
+        if !template.color.trim().is_empty() {
+            check_color(&template.color)?;
+        }
+        let _one = self.coloring.lock().unwrap();
         let (all, blank) = (self.store.all_profiles()?, Profile::default());
         // Ao duplicar, o que já estava guardado no de origem não é conferido de novo.
         check_typed(&template, all.iter().find(|p| p.id == template.id).unwrap_or(&blank))?;
@@ -422,6 +460,8 @@ impl App {
         let names: HashSet<&str> = all.iter().map(|p| p.name.as_str()).collect();
         let mut number = 1;
         let mut made = vec![];
+        let mut colors = template.color.trim().is_empty().then(|| Colors::new(all.iter().map(|p| p.color.as_str())));
+        let mut looks: HashSet<u64> = all.iter().map(|p| avatar::look(avatar::seed_of(p.avatar, &p.id))).collect();
         for i in 0..count {
             let name = if count == 1 && template.name.trim() != "" {
                 base.clone()
@@ -439,8 +479,11 @@ impl App {
             if count > 1 || fp.cpu_cores.is_none() {
                 (fp.cpu_cores, fp.memory_gb) = (r.cpu_cores, r.memory_gb);
             }
+            let avatar = avatar::fresh(&looks);
+            looks.insert(avatar::look(avatar));
+            let color = colors.as_mut().map_or_else(|| template.color.clone(), Colors::next);
             made.push(Profile {
-                id: new_id(), name, position: next + i as i64, fingerprint: fp, created_at: now(),
+                id: new_id(), name, color, avatar, position: next + i as i64, fingerprint: fp, created_at: now(),
                 last_opened_at: None, last_country: None, restore_cookies: false, cookies_from: None, cookies_engine: None, deleted_at: None, lock: None, local: None, ..template.clone()
             });
         }
@@ -464,6 +507,25 @@ impl App {
         self.apply_live(&p);
         self.emit("profiles", json!({}));
         Ok(())
+    }
+
+    /// Dá a cada um destes uma cor que nenhum outro perfil tem.
+    pub fn recolor(&self, ids: &[String]) -> Result<()> {
+        let _one = self.coloring.lock().unwrap();
+        // A que ele tem agora também conta: quem pede outra quer ver mudar.
+        let all = self.store.all_profiles()?;
+        let mut colors = Colors::new(all.iter().map(|p| p.color.as_str()));
+        self.store.edit_these(ids, |p| {
+            p.color = colors.next();
+            Ok(true)
+        })?;
+        self.emit("profiles", json!({}));
+        Ok(())
+    }
+
+    /// O número de um avatar que ninguém tem.
+    pub fn new_avatar(&self) -> Result<u32> {
+        Ok(avatar::fresh(&self.store.all_profiles()?.iter().map(|p| avatar::look(avatar::seed_of(p.avatar, &p.id))).collect()))
     }
 
     /// Identidade nova para cada um. Vale na próxima abertura.
@@ -494,6 +556,9 @@ impl App {
             let identity = if patch.contains_key("fingerprint") { new.fingerprint.clone() } else { Fingerprint::default() };
             check(&Profile { fingerprint: identity, ..new.clone() })?;
             check_typed(&new, old)?;
+            if new.color != old.color {
+                check_color(&new.color)?;
+            }
             Ok(new)
         };
         let changed = self.store.edit_these(ids, |p| {
@@ -866,6 +931,9 @@ impl App {
         session.set_eco(profile.eco_limit());
         session.set_mute(profile.mute);
         self.hide_windows();
+        if !session.headless {
+            self.show_plates();
+        }
         self.call_hook("open", &profile, Some(&session));
         Ok(session)
     }
@@ -1313,6 +1381,12 @@ impl App {
 
     pub async fn sync_status(&self) -> Option<SyncStatus> {
         self.sync.lock().await.as_ref().map(Sync::status)
+    }
+
+    /// Só para os testes, que não mexem no mouse da pessoa.
+    #[doc(hidden)]
+    pub async fn follow_click(&self, x: i32, y: i32, act: impl FnOnce() + Send + 'static) -> Result<()> {
+        self.sync.lock().await.as_ref().context(t!("nada está sincronizando"))?.follow_click(x, y, act).await
     }
 
     /// Pausa ou retoma. Devolve se ficou em pausa; `None` quando nada está sincronizando.

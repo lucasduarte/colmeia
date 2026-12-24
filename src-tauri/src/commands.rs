@@ -45,6 +45,19 @@ fn create_profiles(app: Core, template: Profile, count: usize) -> Res<Vec<Profil
     app.create_profiles(template, count).map_err(text)
 }
 #[tauri::command]
+fn recolor(app: Core, ids: Vec<String>) -> Res<()> {
+    app.recolor(&ids).map_err(text)
+}
+/// As imagens de vários de uma vez: id, número do avatar e cor de cada um.
+#[tauri::command]
+fn avatars(who: Vec<(String, u32, String)>) -> Vec<String> {
+    who.iter().map(|(id, avatar, color)| colmeia_core::avatar::image(id, *avatar, color)).collect()
+}
+#[tauri::command]
+fn new_avatar(app: Core) -> Res<u32> {
+    app.new_avatar().map_err(text)
+}
+#[tauri::command]
 fn save_profile(app: Core, profile: Profile) -> Res<()> {
     app.save_profile(profile).map_err(text)
 }
@@ -543,7 +556,7 @@ fn set_browser(app: Core, on: bool) -> Res<()> {
 
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        language, load, sessions, create_profiles, save_profile, renewed_fingerprint, renew_identities, patch_profiles, assign_proxies, reorder, trash, purge, export_cookies,
+        language, load, sessions, create_profiles, recolor, avatars, new_avatar, save_profile, renewed_fingerprint, renew_identities, patch_profiles, assign_proxies, reorder, trash, purge, export_cookies,
         import_cookies, save_group, delete_group, save_status, delete_status, finish_reminder, set_password, totp, preview_import, import_profiles,
         save_import_model, pause_sync, sync_member, match_tabs, close_other_tabs, type_in, start_recording, recording, remove_recorded,
         stop_recording, open_link, dismiss_link, usage, blocklist_info, update_blocklist, look_for_profiles, browser_status, set_browser, import_proxies, import_wireguard, save_proxy, delete_proxy, check_proxy, change_ip, open_profiles,

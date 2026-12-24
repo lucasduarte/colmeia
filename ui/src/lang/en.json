@@ -1480,5 +1480,12 @@
  "Próxima##link do site": "Next",
  "Marcado para {when}, todo dia.": "Set for {when}, every day.",
  "Normal##lista": "Normal",
- "Nome da variável": "Variable name"
+ "Nome da variável": "Variable name",
+ "Nas páginas, nos botões do navegador e nas extensões": "On pages, browser buttons and extensions",
+ "Automática: uma diferente para cada um": "Automatic: a different one for each",
+ "Automática: diferente das outras": "Automatic: different from the others",
+ "Avatar": "Avatar",
+ "Gerar outro": "Generate another",
+ "Mostrar o perfil na janela do navegador": "Show the profile on the browser window",
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "The avatar, name and color appear at the top of the window, next to the minimize and close buttons. Sites can’t see them."
 }

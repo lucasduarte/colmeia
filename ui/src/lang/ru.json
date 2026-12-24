@@ -1616,5 +1616,12 @@
  "Próxima##link do site": "Следующая",
  "Marcado para {when}, todo dia.": "Назначено на {when}, каждый день.",
  "Normal##lista": "Обычный",
- "Nome da variável": "Имя переменной"
+ "Nome da variável": "Имя переменной",
+ "Nas páginas, nos botões do navegador e nas extensões": "На страницах, кнопках браузера и в расширениях",
+ "Automática: uma diferente para cada um": "Автоматически: каждому свой",
+ "Automática: diferente das outras": "Автоматически: не как у других",
+ "Avatar": "Аватар",
+ "Gerar outro": "Сгенерировать другой",
+ "Mostrar o perfil na janela do navegador": "Показывать профиль в окне браузера",
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "Аватар, название и цвет видны вверху окна, рядом с кнопками «Свернуть» и «Закрыть». Сайты их не видят."
 }

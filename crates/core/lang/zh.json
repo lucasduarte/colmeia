@@ -653,5 +653,6 @@
  "resultado": "结果",
  "{} na Colmeia": "Colmeia 中的 {}",
  "não há aviso aberto": "没有打开的对话框",
- "-falha": "-失败"
+ "-falha": "-失败",
+ "a cor {color} não vale: use o formato #e0a526": "颜色 {color} 无效：请使用 #e0a526 这样的格式"
 }

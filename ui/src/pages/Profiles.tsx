@@ -1,7 +1,8 @@
 import { open as pickFile, save } from '@tauri-apps/plugin-dialog';
 import { ArrowDownAZ, Bell, CircleDot, Copy, FileSpreadsheet, FolderPlus, GripVertical, LayoutGrid, Lock, Pencil, Play, Plus, RotateCcw, Square, Star, Trash2, VolumeX } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { ColorField, FIRST_COLOR } from '../ColorField';
+import { Avatar } from '../Avatar';
+import { ColorField } from '../ColorField';
 import { EcoDialog, EcoTag } from '../Eco';
 import { HideButton } from '../Hide';
 import { KitBar, KitDialog } from '../Kits';
@@ -190,7 +191,7 @@ export function Profiles({ start }: { start?: string }) {
                       <input type="checkbox" aria-label={t('Selecionar {name}', { name: p.name })} checked={picked.has(p.id)} onChange={() => toggle(p.id)} />
                     </td>
                     <td><span className="name">
-                      <i className={session ? 'hex on' : 'hex'} style={{ '--c': p.color } as React.CSSProperties} />
+                      <Avatar p={p} size={28} off={!session} />
                       <span>
                         <span className="title"><b title={p.name}>{p.name}</b>
                           {p.lock && <Lock size={13} aria-label={t('Tem senha')} className="dim" />}
@@ -215,7 +216,7 @@ export function Profiles({ start }: { start?: string }) {
                       {!trash && <>
                         <IconButton label={p.favorite ? t('Tirar {name} dos favoritos', { name: p.name }) : t('Favoritar {name}', { name: p.name })} className={p.favorite ? 'icon-btn star' : 'icon-btn'} onClick={() => patch({ favorite: !p.favorite }, [p.id], '')}><Star size={16} fill={p.favorite ? 'currentColor' : 'none'} /></IconButton>
                         <IconButton label={t('Editar {name}', { name: p.name })} onClick={() => setEditing(p)}><Pencil size={16} /></IconButton>
-                        <IconButton label={t('Duplicar configuração de {name}', { name: p.name })} onClick={() => attempt(() => call('create_profiles', { template: { ...p, name: t('{name} (cópia)', { name: p.name }), account: {}, reminder: null }, count: 1 }), t('Configuração duplicada; conta, cookies e dados não são copiados'))}><Copy size={16} /></IconButton>
+                        <IconButton label={t('Duplicar configuração de {name}', { name: p.name })} onClick={() => attempt(() => call('create_profiles', { template: { ...p, name: t('{name} (cópia)', { name: p.name }), color: '', account: {}, reminder: null }, count: 1 }), t('Configuração duplicada; conta, cookies e dados não são copiados'))}><Copy size={16} /></IconButton>
                         {session && <HideButton p={p} s={session} />}
                         {session ? <Button icon={<Square size={13} />} onClick={() => close([p.id])}>{t('Fechar')}</Button>
                           : <Button kind="primary" disabled={opening.has(p.id)} icon={<Play size={14} />} onClick={() => open([p.id])}>{opening.has(p.id) ? t('Abrindo') : t('Abrir')}</Button>}
@@ -237,7 +238,7 @@ export function Profiles({ start }: { start?: string }) {
       {dialog === 'groups' && <Labels kind="group" onClose={() => setDialog(null)} />}
       {dialog === 'statuses' && <Labels kind="status" onClose={() => setDialog(null)} />}
       {dialog === 'tags' && <Tags ids={ids} known={tags} onClose={() => setDialog(null)} />}
-      {dialog === 'color' && <Recolor first={data.profiles.find((p) => p.id === ids[0])?.color} onClose={() => setDialog(null)} onSave={(color) => patch({ color })} />}
+      {dialog === 'color' && <Recolor first={ids.length === 1 ? data.profiles.find((p) => p.id === ids[0])?.color : ''} many={ids.length > 1} onClose={() => setDialog(null)} onSave={(color) => color ? patch({ color }) : attempt(() => call('recolor', { ids }), plural(ids.length, 'perfil alterado', 'perfis alterados'))} />}
       {dialog === 'eco' && <EcoDialog profiles={data.profiles.filter((p) => ids.includes(p.id))} onClose={() => setDialog(null)} />}
       {dialog === 'proxies' && <Distribute ids={ids} onClose={() => setDialog(null)} />}
       {dialog === 'identity' && <Confirm title={plural(ids.length, 'Gerar identidade nova para {n} perfil?', 'Gerar identidade nova para {n} perfis?')} action={t('Gerar')} onClose={() => setDialog(null)}
@@ -272,7 +273,7 @@ function ReminderDialog({ profile, onClose }: { profile: Profile; onClose: () =>
 
 function NewProfiles({ group, onClose }: { group: string | null; onClose: () => void }) {
   const { data, attempt } = useApp();
-  const [f, set] = useState({ name: '', count: 1, engineId: '', proxyId: '', groupId: group ?? '', url: '', color: FIRST_COLOR });
+  const [f, set] = useState({ name: '', count: 1, engineId: '', proxyId: '', groupId: group ?? '', url: '', color: '' });
   const [busy, setBusy] = useState(false);
   const many = f.count > 1;
   const standard = engineFor(data, null);
@@ -297,7 +298,7 @@ function NewProfiles({ group, onClose }: { group: string | null; onClose: () => 
         <Field label={t('Proxy')} hint={many ? t('Para dar um proxy a cada perfil, crie sem proxy e use Mais… > Proxies… com eles selecionados.') : undefined}><select value={f.proxyId} onChange={(e) => set({ ...f, proxyId: e.target.value })}><option value="">{t('Sem proxy')}</option>{data.proxies.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
         <Field label={t('Página inicial')} hint={t('Abre na primeira vez. Depois, o perfil continua nas abas em que parou.')}><input value={f.url} placeholder={t('site.com')} onChange={(e) => set({ ...f, url: e.target.value })} /></Field>
       </div>
-      <ColorField value={f.color} onChange={(color) => set({ ...f, color })} />
+      <ColorField auto={many ? t('Automática: uma diferente para cada um') : t('Automática: diferente das outras')} value={f.color} onChange={(color) => set({ ...f, color })} />
       <p className="note">{t('Cada perfil recebe uma identidade própria. Fuso, idioma e localização acompanham o proxy.')}</p>
       <button type="submit" hidden />
       </form>
@@ -305,11 +306,11 @@ function NewProfiles({ group, onClose }: { group: string | null; onClose: () => 
   );
 }
 
-function Recolor({ first = FIRST_COLOR, onSave, onClose }: { first?: string; onSave: (color: string) => void; onClose: () => void }) {
+function Recolor({ first = '', many, onSave, onClose }: { first?: string; many: boolean; onSave: (color: string) => void; onClose: () => void }) {
   const [color, setColor] = useState(first);
   return (
     <Dialog title={t('Cor dos perfis selecionados')} onClose={onClose} footer={<><Button onClick={onClose}>{t('Cancelar')}</Button><Button kind="primary" onClick={() => { onSave(color); onClose(); }}>{t('Aplicar')}</Button></>}>
-      <ColorField value={color} onChange={setColor} />
+      <ColorField auto={many ? t('Automática: uma diferente para cada um') : t('Automática: diferente das outras')} value={color} onChange={setColor} />
     </Dialog>
   );
 }

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { Avatar } from './Avatar';
 import { gap, t } from './lang';
 import type { Question } from './pending';
 import { call, useApp } from './store';
@@ -63,7 +64,7 @@ function LinkDialog({ url }: { url: string }) {
       <input type="search" autoFocus aria-label={t('Buscar perfil')} placeholder={t('Buscar perfil')} value={query} onChange={(e) => setQuery(e.target.value)} />
       <ul className="list people">{list.slice(0, 60).map((p) => (
         <li key={p.id}><button type="button" className="link grow row" onClick={calm(() => { notify(true, t('Abrindo o link em {name}', { name: p.name })); openLink({ id: p.id, url, always }); })}>
-          <i className={running.has(p.id) ? 'hex on' : 'hex'} style={{ '--c': p.color } as React.CSSProperties} /><b className="grow clip">{p.name}</b>{running.has(p.id) && <span className="dim">{t('aberto')}</span>}
+          <Avatar p={p} off={!running.has(p.id)} /><b className="grow clip">{p.name}</b>{running.has(p.id) && <span className="dim">{t('aberto')}</span>}
         </button></li>
       ))}</ul>
       <label className="check"><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} /> {t('Sempre abrir {site} neste perfil', { site })}</label>

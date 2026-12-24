@@ -653,5 +653,6 @@
  "resultado": "результат",
  "{} na Colmeia": "{} в Colmeia",
  "não há aviso aberto": "нет открытого диалогового окна",
- "-falha": "-ошибка"
+ "-falha": "-ошибка",
+ "a cor {color} não vale: use o formato #e0a526": "цвет {color} не подходит; используйте формат #e0a526"
 }

@@ -137,6 +137,11 @@ pub fn windows_of(pid: u32) -> Vec<isize> {
     search(&[pid], false)
 }
 
+/// As de vários navegadores, sem o vídeo flutuante nem as ferramentas de desenvolvedor.
+pub(crate) fn main_windows_of(pids: &[u32]) -> Vec<isize> {
+    search(pids, false).into_iter().filter(|w| !is_accessory(*w)).collect()
+}
+
 /// Também a janela em branco que o Firefox mostra enquanto carrega, ainda sem título.
 pub(crate) fn starting_windows_of(pids: &[u32]) -> Vec<isize> {
     search(pids, true)

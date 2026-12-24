@@ -1,5 +1,6 @@
 import { Columns3, Gamepad2, Grid2x2, LoaderCircle, Maximize2, Minimize2, PanelLeft, PanelTop, Rows3, Square, Undo2, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { Avatar } from '../Avatar';
 import { EcoTag } from '../Eco';
 import { plural, t } from '../lang';
 import { LocalTag } from '../Local';
@@ -169,7 +170,7 @@ function Board({ tabs, onPick }: { tabs: Tab[]; onPick: () => void }) {
             const id = page.targetId, title = page.title || page.url;
             return (
               <li key={id} style={{ '--c': p.color } as CSSProperties} className={many && (mode === 'one' || sized) && id === big ? 'on' : ''}>
-                <button type="button" className="clip" title={many ? `${title}\n${mode === 'one' ? t('Mostrar este') : t('Trazer para o primeiro lugar')}` : title} onClick={() => focus(id)}><i className="hex on" /><b>{p.name}</b> <span className="dim">{title}</span></button>
+                <button type="button" className="clip" title={many ? `${title}\n${mode === 'one' ? t('Mostrar este') : t('Trazer para o primeiro lugar')}` : title} onClick={() => focus(id)}><Avatar p={p} size={18} /><b>{p.name}</b> <span className="dim">{title}</span></button>
                 <LocalTag p={p} /><EcoTag p={p} t={page} />
                 {sessions.games.some((g) => g.targetId === id && g.covered) && <Button icon={<Undo2 size={14} />} title={t('Um link abriu outra aba por cima do jogo')} onClick={() => attempt(() => call('uncover_game', { target: id }))}>{t('Voltar ao jogo')}</Button>}
                 <SoundButton p={p} t={page} />{many && <SoloButton p={p} t={page} />}

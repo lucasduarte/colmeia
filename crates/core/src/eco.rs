@@ -136,7 +136,6 @@ impl Eco {
     }
 }
 
-/// O mesmo que o modo de eficiência do Windows, sem baixar a prioridade: o som não pode falhar.
 /// O navegador dá às abas de fundo a menor prioridade do Windows. Com o computador ocupado, uma aba mantida ativa quase pararia.
 pub fn wake(pids: &[u32]) {
     for pid in pids {
@@ -152,6 +151,7 @@ pub fn wake(pids: &[u32]) {
     }
 }
 
+/// O mesmo que o modo de eficiência do Windows, sem baixar a prioridade: o som não pode falhar.
 pub fn save_power(pids: &[u32], on: bool) {
     let bit = if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 };
     // Sem o bit de controle, a escolha volta a ser do Windows.

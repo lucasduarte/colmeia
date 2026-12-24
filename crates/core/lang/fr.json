@@ -653,5 +653,6 @@
  "resultado": "résultat",
  "{} na Colmeia": "{} dans Colmeia",
  "não há aviso aberto": "aucune boîte de dialogue n’est ouverte",
- "-falha": "-échec"
+ "-falha": "-échec",
+ "a cor {color} não vale: use o formato #e0a526": "la couleur {color} n’est pas valide ; utilisez le format #e0a526"
 }

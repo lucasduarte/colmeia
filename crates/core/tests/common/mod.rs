@@ -116,6 +116,7 @@ pub async fn site() -> u16 {
                 tokio::time::sleep(Duration::from_millis(2500)).await;
                 Html(PAGE).into_response()
             }
+            "/arquivo" => ([("content-type", "application/octet-stream"), ("content-disposition", "attachment; filename=nota.bin")], "nota").into_response(),
             "/lento" => {
                 tokio::time::sleep(Duration::from_millis(2500)).await;
                 Html("<!doctype html><title>lento</title><p id=onde>página lenta</p>").into_response()

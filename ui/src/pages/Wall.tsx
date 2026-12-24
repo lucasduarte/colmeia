@@ -1,5 +1,6 @@
 import { AppWindow, ChevronLeft, ChevronRight, Leaf, LoaderCircle, Maximize2, Minimize2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { Avatar } from '../Avatar';
 import { EcoButton, ecoOf, EcoTag, type EcoTarget } from '../Eco';
 import { colon, plural, t } from '../lang';
 import { jpeg, usePhoto, usePhotos, type Open } from '../photos';
@@ -84,7 +85,7 @@ export function Wall({ open, onEco }: { open: Open[]; onEco: (x: EcoTarget) => v
                 <HiddenTag s={s} />
               </button>
               <div className="row">
-                <i className={isFront(x) ? 'hex on' : 'hex'} title={isFront(x) ? t('Aba da frente') : t('Aba atrás de outra')} /><b className="clip">{p.name}</b><Unread pages={[page]} /><span className="dim clip grow">{title}</span>
+                <Avatar p={p} size={20} off={!isFront(x)} title={isFront(x) ? t('Aba da frente') : t('Aba atrás de outra')} /><b className="clip">{p.name}</b><Unread pages={[page]} /><span className="dim clip grow">{title}</span>
                 {!s.headless && <><SoundButton p={p} t={page} /><SoloButton p={p} t={page} /></>}
                 <EcoButton p={p} t={page} onClick={() => onEco({ profiles: [p], tab: page })} />
                 {!s.headless && <IconButton label={t('Mostrar a janela de {name} em {page}', { name: p.name, page: title })} onClick={() => attempt(() => call('show_page', { id: p.id, target: page.targetId }))}><AppWindow size={15} /></IconButton>}
@@ -95,7 +96,7 @@ export function Wall({ open, onEco }: { open: Open[]; onEco: (x: EcoTarget) => v
         {opening.map((p) => (
           <li key={p.id} style={{ '--c': p.color } as CSSProperties}>
             <div className="screen"><LoaderCircle className="spin dim" size={22} /></div>
-            <div className="row"><i className="hex" /><b className="clip">{p.name}</b><span className="dim">{t('Abrindo')}</span></div>
+            <div className="row"><Avatar p={p} size={20} off /><b className="clip">{p.name}</b><span className="dim">{t('Abrindo')}</span></div>
           </li>
         ))}
       </ul>
