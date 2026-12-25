@@ -86,9 +86,19 @@ The shop, people, proxies, addresses and games in the video and in the pictures 
 
 ## Install
 
-Colmeia runs on Windows 10 and 11. It needs [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which
-Windows 11 already has and the installer downloads if it is missing.
-There is no download page yet, so you build the installer yourself. You need:
+Download the installer from the [latest release](https://github.com/lucasduarte/colmeia/releases/latest) and run it.
+Colmeia runs on Windows 10 and 11, 64-bit, and installs for your Windows user only, without administrator rights. It needs
+[WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 already has and the installer
+downloads if it is missing.
+
+The installer is not signed, so Windows SmartScreen may warn you. If you downloaded it from the release page above, click
+**More info** and then **Run anyway**; that page also has the file's SHA-256, to check it first. Updates are manual, and
+the app does not tell you about new versions: run the new installer over the old one. Uninstalling removes the program and
+keeps your data.
+
+### Build it yourself
+
+You need:
 
 - [Rust](https://rustup.rs) with the MSVC toolchain
 - [Node.js](https://nodejs.org) 20.19 or newer in the 20 line, or 22.12 and up
@@ -100,9 +110,7 @@ npm install
 npm run build
 ```
 
-The installer comes out in `target/release/bundle/nsis`. It is not signed, so Windows SmartScreen may warn you the first
-time you run it. Updates are manual: build the new version and install it over the old one. Uninstalling removes the
-program and keeps your data.
+The installer comes out in `target/release/bundle/nsis`.
 
 To work on the code, with the interface reloading as you save:
 
