@@ -13,7 +13,7 @@ LangString failedToKillApp ${LANG_RUSSIAN} "Не удалось закрыть {
 LangString installingWebview2 ${LANG_RUSSIAN} "Установка WebView2..."
 LangString newerVersionInstalled ${LANG_RUSSIAN} "Уже установлена более новая версия ${PRODUCTNAME}! Устанавливать старую версию не рекомендуется. Если вы всё же хотите это сделать, сначала удалите текущую версию. Выберите действие и нажмите «Далее», чтобы продолжить."
 LangString older ${LANG_RUSSIAN} "более старая"
-LangString olderOrUnknownVersionInstalled ${LANG_RUSSIAN} "В системе установлена $ExistingVersionKind версия ${PRODUCTNAME}. Перед установкой рекомендуется удалить текущую версию. Выберите действие и нажмите «Далее», чтобы продолжить."
+LangString olderOrUnknownVersionInstalled ${LANG_RUSSIAN} "В системе установлена $ExistingVersionKind версия ${PRODUCTNAME}. Чтобы обновить её, оставьте выбор ниже без изменений и нажмите «Далее»: профили, ярлыки и настройки сохранятся."
 LangString silentDowngrades ${LANG_RUSSIAN} "Этот установщик не позволяет установить старую версию, поэтому тихая установка невозможна. Используйте графический установщик.$\n"
 LangString unableToUninstall ${LANG_RUSSIAN} "Не удалось удалить!"
 LangString uninstallApp ${LANG_RUSSIAN} "Удалить ${PRODUCTNAME}"

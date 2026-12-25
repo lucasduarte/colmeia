@@ -59,7 +59,7 @@ pub fn unregister() -> Result<()> {
     Ok(())
 }
 
-/// Atualizar desinstala a versão de antes, que apaga o registro: quem o tinha pedido volta a tê-lo. Um que aponta para
+/// Atualizar desinstalando antes apaga o registro: quem o tinha pedido volta a tê-lo. Um que aponta para
 /// outro executável fica como está, para uma versão de teste não tomar o lugar da instalada. Devolve se é para continuar assim.
 pub fn repair(wanted: bool, exe: &str) -> Result<bool> {
     if repair_in("Software", wanted, exe).context(t!("registrar a Colmeia de novo como navegador do Windows"))? {

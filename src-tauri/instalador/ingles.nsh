@@ -13,7 +13,7 @@ LangString failedToKillApp ${LANG_ENGLISH} "Failed to close {{product_name}}. Pl
 LangString installingWebview2 ${LANG_ENGLISH} "Installing WebView2..."
 LangString newerVersionInstalled ${LANG_ENGLISH} "A newer version of ${PRODUCTNAME} is already installed! Installing an older version is not recommended. If you really want to install this older version, it is better to uninstall the current one first. Select the operation you want to perform and click Next to continue."
 LangString older ${LANG_ENGLISH} "older"
-LangString olderOrUnknownVersionInstalled ${LANG_ENGLISH} "An $ExistingVersionKind version of ${PRODUCTNAME} is installed on your system. Uninstalling the current version before installing is recommended. Select the operation you want to perform and click Next to continue."
+LangString olderOrUnknownVersionInstalled ${LANG_ENGLISH} "An $ExistingVersionKind version of ${PRODUCTNAME} is installed on your system. To update it, leave the option below as it is and click Next: your profiles, shortcuts and settings stay."
 LangString silentDowngrades ${LANG_ENGLISH} "Installing an older version is disabled in this installer, so the silent installation cannot continue. Please use the graphical installer.$\n"
 LangString unableToUninstall ${LANG_ENGLISH} "Unable to uninstall!"
 LangString uninstallApp ${LANG_ENGLISH} "Uninstall ${PRODUCTNAME}"

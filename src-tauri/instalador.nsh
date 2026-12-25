@@ -14,6 +14,20 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 !macroend
 
+; Numa atualização, o Tauri marca "Desinstalar antes de instalar", e quem só seguisse em frente perderia os atalhos e o ícone fixado na barra.
+; Isto deixa marcada a opção de não desinstalar.
+!define MUI_CUSTOMFUNCTION_GUIINIT PreferUpdate
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function PreferUpdate
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    nsis_tauri_utils::SemverCompare "${VERSION}" $0
+    Pop $0
+    ${If} $0 = 1
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+  FunctionEnd
+!macroend
+
 ; Se a pessoa pôs a Colmeia na lista de navegadores do Windows, a desinstalação a tira de lá: senão ficaria uma
 ; opção que abre um programa que não existe mais. As chaves são as de crates/core/src/links.rs.
 !macro NSIS_HOOK_POSTUNINSTALL

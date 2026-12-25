@@ -13,7 +13,7 @@ LangString failedToKillApp ${LANG_SPANISHINTERNATIONAL} "No se pudo cerrar {{pro
 LangString installingWebview2 ${LANG_SPANISHINTERNATIONAL} "Instalando WebView2..."
 LangString newerVersionInstalled ${LANG_SPANISHINTERNATIONAL} "¡Ya hay instalada una versión más reciente de ${PRODUCTNAME}! No se recomienda instalar una versión anterior. Si realmente desea instalarla, es mejor desinstalar antes la versión actual. Seleccione la operación que desea realizar y pulse Siguiente para continuar."
 LangString older ${LANG_SPANISHINTERNATIONAL} "anterior"
-LangString olderOrUnknownVersionInstalled ${LANG_SPANISHINTERNATIONAL} "Hay una versión $ExistingVersionKind de ${PRODUCTNAME} instalada en su sistema. Se recomienda desinstalar la versión actual antes de continuar. Seleccione la operación que desea realizar y pulse Siguiente para continuar."
+LangString olderOrUnknownVersionInstalled ${LANG_SPANISHINTERNATIONAL} "Hay una versión $ExistingVersionKind de ${PRODUCTNAME} instalada en su sistema. Para actualizarla, deje la opción de abajo como está y pulse Siguiente: sus perfiles, accesos directos y ajustes se conservan."
 LangString silentDowngrades ${LANG_SPANISHINTERNATIONAL} "Este instalador no permite instalar una versión anterior, por lo que la instalación silenciosa no puede continuar. Use el instalador gráfico.$\n"
 LangString unableToUninstall ${LANG_SPANISHINTERNATIONAL} "¡No se pudo desinstalar!"
 LangString uninstallApp ${LANG_SPANISHINTERNATIONAL} "Desinstalar ${PRODUCTNAME}"

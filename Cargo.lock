@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "colmeia"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "colmeia-core",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "colmeia-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "colmeia-textos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quote",

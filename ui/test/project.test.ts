@@ -29,6 +29,30 @@ test('no fim da instalação, o Windows relê o ícone', () => {
   assert.match(hook, /^\s*System::Call 'shell32::SHChangeNotify\(i 0x08000000, /m);
 });
 
+// Numa versão nova, o instalador vinha marcado em "Desinstalar antes de instalar": quem só seguia em frente perdia o atalho fixado na barra.
+test('a atualização vem marcada para não desinstalar antes', () => {
+  const hooks = read('src-tauri/instalador.nsh');
+  const name = /^!define MUI_CUSTOMFUNCTION_GUIINIT (\w+)/m.exec(hooks)?.[1];
+  assert.ok(name, 'nada roda antes da primeira página');
+  assert.match(new RegExp(`Function ${name}\\s([^]*?)FunctionEnd`).exec(hooks)?.[1] ?? '', /^\s*ReadRegStr \$0 SHCTX "\$\{UNINSTKEY\}" "DisplayVersion"\s+nsis_tauri_utils::SemverCompare "\$\{VERSION\}" \$0\s+Pop \$0\s+\$\{If\} \$0 = 1\s+StrCpy \$ReinstallPageCheck 2\s/);
+  // O texto do Tauri recomenda desinstalar, o contrário do que vem marcado.
+  for (const language of languages) assert.match(/^LangString olderOrUnknownVersionInstalled .*/m.exec(read(`src-tauri/${customLanguageFiles[language]}`))![0], UPDATE[language], language);
+});
+const UPDATE: Record<string, RegExp> = {
+  English: /To update it, leave the option below as it is/, PortugueseBR: /Para atualizar, deixe a opção abaixo como está/, SpanishInternational: /Para actualizarla, deje la opción de abajo como está/,
+  French: /Pour la mettre à jour, laissez l'option ci-dessous telle quelle/, German: /Um sie zu aktualisieren, lassen Sie die Auswahl unten unverändert/, Russian: /Чтобы обновить её, оставьте выбор ниже без изменений/, SimpChinese: /要更新，请保持下面的选项不变/,
+};
+
+// O número da versão mora em cinco arquivos, e o instalador compara o dele com o do que já está instalado.
+test('todos os arquivos dizem a mesma versão', () => {
+  const lock = read('Cargo.lock').replaceAll('\r', '');
+  const found = { app: tauri.version, tela: JSON.parse(read('ui/package.json')).version, 'package-lock': JSON.parse(read('package-lock.json')).packages.ui.version,
+    ...Object.fromEntries([...lock.matchAll(/^name = "(colmeia[\w-]*)"\nversion = "(.+)"/gm)].map((m) => [m[1], m[2]])) };
+  assert.equal(Object.keys(found).length, 6);
+  const wanted = /^version = "(.+)"/m.exec(read('Cargo.toml'))![1];
+  for (const [where, version] of Object.entries(found)) assert.equal(version, wanted, where);
+});
+
 const KEPT: Record<string, RegExp> = {
   English: /profiles and logins are kept/, PortugueseBR: /perfis e logins são mantidos/,
   SpanishInternational: /perfiles y los inicios de sesión se conservan/, French: /profils et les connexions sont conservés/, German: /Profile und Anmeldungen bleiben erhalten/, Russian: /профили и входы в аккаунты сохранятся/, SimpChinese: /保留配置文件和登录信息/,

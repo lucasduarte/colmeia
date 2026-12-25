@@ -13,7 +13,7 @@ LangString failedToKillApp ${LANG_GERMAN} "{{product_name}} konnte nicht geschlo
 LangString installingWebview2 ${LANG_GERMAN} "WebView2 wird installiert..."
 LangString newerVersionInstalled ${LANG_GERMAN} "Eine neuere Version von ${PRODUCTNAME} ist bereits installiert! Es wird nicht empfohlen, eine ältere Version zu installieren. Wenn Sie das wirklich möchten, deinstallieren Sie besser zuerst die aktuelle Version. Wählen Sie den gewünschten Vorgang und klicken Sie auf Weiter, um fortzufahren."
 LangString older ${LANG_GERMAN} "ältere"
-LangString olderOrUnknownVersionInstalled ${LANG_GERMAN} "Auf Ihrem System ist eine $ExistingVersionKind Version von ${PRODUCTNAME} installiert. Es wird empfohlen, die aktuelle Version vor der Installation zu deinstallieren. Wählen Sie den gewünschten Vorgang und klicken Sie auf Weiter, um fortzufahren."
+LangString olderOrUnknownVersionInstalled ${LANG_GERMAN} "Auf Ihrem System ist eine $ExistingVersionKind Version von ${PRODUCTNAME} installiert. Um sie zu aktualisieren, lassen Sie die Auswahl unten unverändert und klicken Sie auf Weiter: Profile, Verknüpfungen und Einstellungen bleiben erhalten."
 LangString silentDowngrades ${LANG_GERMAN} "Dieses Installationsprogramm erlaubt keine ältere Version, daher kann die stille Installation nicht fortgesetzt werden. Bitte verwenden Sie die grafische Oberfläche.$\n"
 LangString unableToUninstall ${LANG_GERMAN} "Deinstallation nicht möglich!"
 LangString uninstallApp ${LANG_GERMAN} "${PRODUCTNAME} deinstallieren"
