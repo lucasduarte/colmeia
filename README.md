@@ -20,9 +20,9 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/colmeia-demo.mp4"><img src="docs/media/preview.webp" alt="Colmeia in use: profiles, proxies, windows in a grid, the synchronizer, scripts and games" width="860"></a>
+  <a href="docs/media/colmeia-demo.mp4?raw=true"><img src="docs/media/preview.webp" alt="Colmeia in use: profiles, proxies, windows in a grid, the synchronizer, scripts and games" width="860"></a>
 </p>
-<p align="center"><b><a href="docs/media/colmeia-demo.mp4">▶ Watch the full video</a></b> (8 min 33 s, English captions, no sound)</p>
+<p align="center"><b><a href="docs/media/colmeia-demo.mp4?raw=true">▶ Download the full video</a></b> (8 min 33 s, English captions, no sound, 22 MB)</p>
 
 <details>
 <summary><b>Chapters</b></summary>
