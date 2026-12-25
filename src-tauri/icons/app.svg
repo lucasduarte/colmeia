@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <path d="M512 40 921 276v472L512 984 103 748V276z" fill="#f0b429"/>
-  <g fill="#1d1a12">
-    <path d="m512 232 121 70v140l-121 70-121-70V302z"/>
-    <path d="m379 470 121 70v140l-121 70-121-70V540z" opacity=".85"/>
-    <path d="m645 470 121 70v140l-121 70-121-70V540z" opacity=".7"/>
-  </g>
-</svg>

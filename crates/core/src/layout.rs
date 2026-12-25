@@ -373,6 +373,13 @@ mod tests {
     use super::*;
     const M: Rect = Rect { x: -2560, y: 0, w: 2560, h: 1392 };
 
+    /// A miniatura da tela Janelas faz a mesma conta: os números são os de `ui/test/arrange.test.ts`.
+    #[test]
+    fn colunas_da_grade() {
+        let of = |w, h| [1, 2, 3, 4, 6, 9, 12].map(|n| best_columns(n, Rect { x: 0, y: 0, w, h }));
+        assert_eq!((of(2560, 1392), of(1080, 1872)), ([1, 2, 2, 3, 3, 4, 4], [1, 1, 1, 1, 2, 2, 2]));
+    }
+
     fn inside(r: &Rect, a: &Rect) -> bool {
         r.w > 0 && r.h > 0 && r.x >= a.x && r.y >= a.y && r.x + r.w <= a.x + a.w && r.y + r.h <= a.y + a.h
     }

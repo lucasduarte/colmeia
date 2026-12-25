@@ -6,7 +6,7 @@ mod common;
 use colmeia_core::{app::OpenWith, automation::{RunBy, RunProfile}, model::*};
 use common::*;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::{Duration, Instant}};
+use std::{sync::{atomic::Ordering, Arc}, time::{Duration, Instant}};
 
 async fn run(e: &Env, id: &str, steps: Value) -> RunProfile {
     let s = script(&e.app, "roteiro", steps);
@@ -213,6 +213,50 @@ async fn lento_brave() { slow_page("brave").await }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn lento_firefox() { slow_page("firefox").await }
+
+/// O perfil volta na aba em que parou, e o roteiro pede um endereço enquanto ela ainda carrega.
+async fn resumed_tab(engine: &str) {
+    let e = env().await;
+    let id = e.app.create_profiles(profile(engine, "Retomada"), 1).unwrap().remove(0).id;
+    for path in ["campos", "lento", "campos", "campos", "lento", "campos", "campos", "lento"] {
+        let p = run(&e, &id, json!([
+            {"type": "goto", "url": format!("http://127.0.0.1:{}/{path}", e.port)},
+            {"type": "eval", "code": "return location.pathname", "name": "onde"},
+        ])).await;
+        assert_eq!((&p.data["onde"], p.message.as_str()), (&json!(format!("/{path}")), ""), "{p:?}");
+        e.app.close_all().await;
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn retomada_brave() { resumed_tab("brave").await }
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn retomada_firefox() { resumed_tab("firefox").await }
+
+/// O endereço pedido leva, por redirecionamento, à mesma página que a aba já reabria: é pedido uma vez só.
+async fn resumed_redirect(engine: &str) {
+    let e = env().await;
+    let id = e.app.create_profiles(profile(engine, "Convite"), 1).unwrap().remove(0).id;
+    let to = |path: &str| json!([
+        {"type": "goto", "url": format!("http://127.0.0.1:{}/{path}", e.port)},
+        {"type": "eval", "code": "return location.pathname", "name": "onde"},
+    ]);
+    assert_eq!(run(&e, &id, to("lento")).await.message, "");
+    for _ in 0..4 {
+        e.app.close_all().await;
+        INVITES.store(0, Ordering::Relaxed);
+        let p = run(&e, &id, to("convite")).await;
+        assert_eq!((&p.data["onde"], p.message.as_str(), INVITES.load(Ordering::Relaxed)), (&json!("/lento"), "", 1), "{p:?}");
+    }
+    e.app.close_all().await;
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn convite_brave() { resumed_redirect("brave").await }
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn convite_firefox() { resumed_redirect("firefox").await }
 
 /// Abrir duas vezes ao mesmo tempo dá na mesma janela, e o login vai e volta entre os motores.
 #[tokio::test(flavor = "multi_thread")]

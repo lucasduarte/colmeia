@@ -4,7 +4,7 @@
 use axum::{extract::Request, response::{Html, IntoResponse}, Router};
 use colmeia_core::{app::App, model::*, session::Session};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::{Arc, Mutex}, time::Duration};
+use std::{path::PathBuf, sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex}, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}};
 
 pub const PAGE: &str = r#"<!doctype html><title>teste</title><body style="margin:0;height:3000px">
@@ -90,6 +90,9 @@ impl Drop for Dir {
     }
 }
 
+/// Quantas vezes o link de `/convite` foi usado.
+pub static INVITES: AtomicUsize = AtomicUsize::new(0);
+
 pub async fn site() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -121,6 +124,8 @@ pub async fn site() -> u16 {
                 tokio::time::sleep(Duration::from_millis(2500)).await;
                 Html("<!doctype html><title>lento</title><p id=onde>página lenta</p>").into_response()
             }
+            // Um link que só vale uma vez: na segunda, leva a outra página.
+            "/convite" => axum::response::Redirect::to(if INVITES.fetch_add(1, Ordering::Relaxed) == 0 { "/lento" } else { "/campos" }).into_response(),
             _ => Html(PAGE).into_response(),
         }
     });

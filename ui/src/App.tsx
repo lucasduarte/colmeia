@@ -2,6 +2,7 @@ import { Archive, Blocks, Bot, ChartColumn, EyeOff, Gamepad2, Globe, LayoutGrid,
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dialogs } from './Dialogs';
+import icon from './icon.png';
 import { plural, t } from './lang';
 import { Automation } from './pages/Automation';
 import { Backup, saveBackup } from './pages/Backup';
@@ -103,7 +104,7 @@ export function App() {
     <div className="shell">
       <nav aria-label={t('Principal')}>
         <div className="brand">
-          <svg viewBox="0 0 24 24" width="26" aria-hidden><path d="M12 1 21.5 6.5v11L12 23 2.5 17.5v-11z" fill="var(--accent)" /><path d="m12 5.6 2.8 1.6v3.3L12 12.1l-2.8-1.6V7.2zM8.9 11.1l2.8 1.6V16l-2.8 1.6L6 16v-3.3zm6.2 0 2.9 1.6V16l-2.9 1.6-2.8-1.6v-3.3z" fill="var(--accent-ink)" /></svg>
+          <img src={icon} width={28} height={28} alt="" />
           Colmeia
         </div>
         <button type="button" className="find" aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}><Search size={15} aria-hidden />{t('Buscar')}<kbd>Ctrl K</kbd></button>

@@ -9,6 +9,7 @@ import { rich } from '../rich';
 import { LocalTag } from '../Local';
 import { SoloNote, SoundButton } from '../Sound';
 import { call, useApp } from '../store';
+import { gridColumns } from '../arrange';
 import type { Arrange, Monitor, SyncOptions } from '../types';
 import { Button, Empty, Field, IconButton, Unread } from '../ui';
 import { Alive, Overview } from './Overview';
@@ -109,7 +110,7 @@ export function Windows({ start }: { start?: string }) {
         <section className="stack">
           <div className="card">
             <h2>{t('Organizar')}</h2>
-            <MonitorMap monitors={monitors} chosen={a.monitors} count={onScreen} mode={a.mode} onToggle={(i) => setA({ ...a, monitors: a.monitors.includes(i) ? (a.monitors.length > 1 ? a.monitors.filter((x) => x !== i) : a.monitors) : [...a.monitors, i] })} />
+            <MonitorMap monitors={monitors} chosen={a.monitors} count={onScreen} mode={a.mode} columns={a.columns} onToggle={(i) => setA({ ...a, monitors: a.monitors.includes(i) ? (a.monitors.length > 1 ? a.monitors.filter((x) => x !== i) : a.monitors) : [...a.monitors, i] })} />
             <div className="segmented" role="radiogroup" aria-label={t('Disposição')}>{MODES.map(([id, label, Icon]) => <button key={id} type="button" role="radio" aria-checked={a.mode === id} onClick={() => setA({ ...a, mode: id })}><Icon size={15} />{label}</button>)}</div>
             <div className="cols">
               <Field label={t('Colunas')}><select disabled={a.mode !== 'grid'} value={a.columns} onChange={(e) => setA({ ...a, columns: +e.target.value })}><option value={0}>{t('Automático')}</option>{[1, 2, 3, 4, 5, 6, 8].map((n) => <option key={n}>{n}</option>)}</select></Field>
@@ -189,7 +190,7 @@ function TypeCard({ ids, at: { value, mode, delayMs, busy }, set }: { ids: strin
 }
 
 /** Miniatura dos monitores na posição real, com a quantidade de janelas que cada um recebe. */
-function MonitorMap({ monitors, chosen, count, mode, onToggle }: { monitors: Monitor[]; chosen: number[]; count: number; mode: string; onToggle: (i: number) => void }) {
+function MonitorMap({ monitors, chosen, count, mode, columns, onToggle }: { monitors: Monitor[]; chosen: number[]; count: number; mode: string; columns: number; onToggle: (i: number) => void }) {
   if (!monitors.length) return null;
   const x0 = Math.min(...monitors.map((m) => m.work.x)), y0 = Math.min(...monitors.map((m) => m.work.y));
   const w = Math.max(...monitors.map((m) => m.work.x + m.work.w)) - x0, h = Math.max(...monitors.map((m) => m.work.y + m.work.h)) - y0;
@@ -202,7 +203,7 @@ function MonitorMap({ monitors, chosen, count, mode, onToggle }: { monitors: Mon
         return (
           <button key={m.index} type="button" aria-pressed={slot >= 0} aria-label={m.primary ? plural(n, 'Monitor {number}, principal: {n} janelas', 'Monitor {number}, principal: {n} janelas', { number: m.index + 1 }) : plural(n, 'Monitor {number}: {n} janelas', 'Monitor {number}: {n} janelas', { number: m.index + 1 })} onClick={() => onToggle(m.index)}
             style={{ left: `${((m.work.x - x0) / w) * 100}%`, top: `${((m.work.y - y0) / h) * 100}%`, width: `${(m.work.w / w) * 100}%`, height: `${(m.work.h / h) * 100}%` }}>
-            <span className={`cells ${mode}`}>{Array.from({ length: Math.min(n, 12) }, (_, i) => <i key={i} />)}</span>
+            <span className={`cells ${mode}`} style={mode === 'grid' ? { gridTemplateColumns: `repeat(${gridColumns(n, columns, m.work)}, minmax(0, 1fr))` } : undefined}>{Array.from({ length: Math.min(n, mode === 'grid' ? 40 : 12) }, (_, i) => <i key={i} />)}</span>
           </button>
         );
       })}

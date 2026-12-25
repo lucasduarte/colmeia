@@ -32,6 +32,8 @@ const LIMIT: Duration = Duration::from_secs(20);
 pub const START: Duration = Duration::from_secs(40);
 /// Na segunda vez, o mais provável é que o computador é que seja lento.
 pub const START_AGAIN: Duration = Duration::from_secs(90);
+/// Quanto um endereço espera a vez dele, se o anterior da mesma aba ainda não respondeu.
+const TURN: Duration = Duration::from_secs(5);
 /// Um aviso aberto na página segura a resposta do clique que o abriu.
 const INPUT_LIMIT: Duration = Duration::from_secs(5);
 /// Apaga o que está selecionado onde o cursor estiver. Sem seleção, o comando apagaria a letra ao lado. Campos de e-mail e de
@@ -159,9 +161,22 @@ impl Bidi {
             let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
             let (b, sid) = (self.clone(), sid.to_string());
             tokio::spawn(async move {
+                let mut before: Option<oneshot::Receiver<()>> = None;
                 while let Some(job) = rx.recv().await {
                     if job.method.starts_with("Input.") || job.method == "Emulation.setFocusEmulationEnabled" {
                         let _ = job.reply.send(b.translate(&job.method, job.params, &sid).await);
+                    } else if job.method == "Page.navigate" {
+                        // Dois endereços pedidos juntos na mesma aba se atropelam: o Firefox pode abrir o primeiro e responder que
+                        // abriu o segundo. É o que acontecia quando o perfil voltava na aba em que parou e o roteiro já pedia outra.
+                        let (done, next) = oneshot::channel();
+                        let (b, sid, turn) = (b.clone(), sid.clone(), before.replace(next));
+                        tokio::spawn(async move {
+                            if let Some(turn) = turn {
+                                let _ = tokio::time::timeout(TURN, turn).await;
+                            }
+                            let _ = job.reply.send(b.translate(&job.method, job.params, &sid).await);
+                            drop(done);
+                        });
                     } else {
                         b.start(sid.clone(), job);
                     }

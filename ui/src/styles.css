@@ -1,19 +1,20 @@
+/* As cores vêm da marca, em docs/brand: azul-marinho, ciano e âmbar. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f6f5f2, #191a1c);
-  --panel: light-dark(#ffffff, #222427);
-  --side: light-dark(#ebe9e3, #131416);
-  --line: light-dark(#dcd9d0, #34373b);
-  --ink: light-dark(#23221e, #e9e8e4);
-  --dim: light-dark(#6a675e, #9d9c97);
-  --accent: #f0b429;
-  --accent-ink: #1d1a12;
-  --mark: light-dark(#b07800, #c98a00);
-  --hover: light-dark(#f0eee8, #2b2e32);
-  --pick: light-dark(#fdf4dc, #38321f);
+  --bg: light-dark(#f4f7fa, #0f1424);
+  --panel: light-dark(#ffffff, #182037);
+  --side: light-dark(#e8edf4, #0b0f1d);
+  --line: light-dark(#d5dce7, #2d3856);
+  --ink: light-dark(#10162b, #e8ecf6);
+  --dim: light-dark(#56607a, #9aa4bd);
+  --accent: #fbb016;
+  --accent-ink: #10162b;
+  --mark: light-dark(#0e7fa0, #2fb9d6);
+  --hover: light-dark(#ecf1f7, #212b48);
+  --pick: light-dark(#e1f3f9, #15364b);
   --bad: light-dark(#b3261e, #ff8f85);
   --bad-bg: light-dark(#fbe9e7, #40221f);
-  --focus: light-dark(#8a5f00, #f0b429);
+  --focus: light-dark(#0a7694, #2fc4e2);
   font: 14px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
 }
 /* Em chinês as aspas têm a largura de um ideograma. A fonte da interface vem antes da chinesa e as desenharia estreitas, como a YaHei UI. */
@@ -69,7 +70,7 @@ main { padding: 20px 24px 40px; overflow-y: auto; display: flex; flex-direction:
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 13px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); cursor: pointer; white-space: nowrap; }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 600; }
-.btn.primary:hover:not(:disabled) { background: #ffc53d; }
+.btn.primary:hover:not(:disabled) { background: #ffc34a; }
 .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .btn.danger:hover:not(:disabled) { background: var(--bad-bg); }
 .btn.ghost { background: none; border-color: transparent; }
@@ -82,7 +83,7 @@ input:not([type=checkbox], [type=radio]), select, textarea { width: 100%; paddin
 textarea { resize: vertical; }
 input[readonly] { background: var(--bg); }
 ::placeholder { color: var(--dim); opacity: .8; }
-input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; accent-color: #c98a00; flex: none; }
+input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; accent-color: light-dark(#0e7fa0, #2fb9d6); flex: none; }
 .field { display: flex; flex-direction: column; gap: 4px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .field > span, .field > legend { font-weight: 600; font-size: 13px; padding: 0; }
 .field > legend { margin-bottom: 4px; }
@@ -94,9 +95,9 @@ input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; 
 .check.end { align-self: end; padding-bottom: 8px; }
 .toggle { display: flex; gap: 11px; align-items: flex-start; cursor: pointer; }
 .toggle b { font-weight: 600; }
-.toggle input { appearance: none; width: 34px; height: 20px; margin-top: 1px; border-radius: 10px; background: light-dark(#bcb8ac, #54585e); position: relative; transition: background .15s; cursor: pointer; }
+.toggle input { appearance: none; width: 34px; height: 20px; margin-top: 1px; border-radius: 10px; background: light-dark(#aab4c6, #4a5674); position: relative; transition: background .15s; cursor: pointer; }
 .toggle input::after { content: ''; position: absolute; inset: 3px auto 3px 3px; width: 14px; border-radius: 50%; background: #fff; transition: translate .15s; }
-.toggle input:checked { background: #c98a00; }
+.toggle input:checked { background: light-dark(#0e7fa0, #1f9dbd); }
 .toggle input:checked::after { translate: 14px 0; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -176,8 +177,8 @@ tr[aria-selected=true] .actions { background: linear-gradient(var(--pick), var(-
 .monitors { position: relative; width: 100%; max-height: 190px; margin: 0 auto; }
 .monitors button { position: absolute; padding: 3px; border: 2px solid var(--panel); border-radius: 7px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; overflow: hidden; }
 .monitors button[aria-pressed=true] { background: var(--pick); box-shadow: inset 0 0 0 1.5px var(--accent); }
-.cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(26%, 1fr)); gap: 2px; height: 100%; padding: 3px; }
-.cells i { background: var(--accent); border-radius: 2px; min-height: 3px; }
+.cells { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 2px; height: 100%; padding: 3px; }
+.cells i { background: var(--accent); border-radius: 2px; }
 .cells.cascade, .cells.stack { position: relative; display: block; }
 .cells.cascade i, .cells.stack i { position: absolute; width: 55%; height: 60%; left: 12%; top: 12%; border: 1px solid var(--accent-ink); }
 .cells.stack i { left: 22%; top: 20%; }
