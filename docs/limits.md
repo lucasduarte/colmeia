@@ -86,7 +86,20 @@ that nobody finds out the hard way.
 - **Check the recorded selectors** before running on many profiles: sites that change the names of their elements on each
   visit need adjusting.
 - **Components with a closed DOM of their own are left out** of scripts and the recorder. Frames (`iframe`), even from other
-  sites, and open components work.
+  sites, and open components work. In Firefox, a click can miss inside a frame from another site that the page shows
+  smaller or larger than its real size.
+- **"Ask the AI" works only with Claude Code**, version 2.1.295 or later. It was tested with the real program, version
+  2.1.301, talking to a stand-in for Anthropic's service, and not with a real subscription, so how well each model does a
+  task was not measured.
+- **Anthropic's terms do not say clearly whether another program may start Claude Code by itself with a subscription.** They
+  describe that use for scripts, and also restrict what other products can do with a plan. Heavy or scheduled use on many
+  profiles is at your own risk; check the terms of your plan first.
+- **The AI reads the text of the page itself, not the text inside frames.** In the frames of allowed sites it sees only the
+  buttons, links and fields.
+- **The AI does not solve captchas or human checks.** It is told to stop and say so, and the step fails.
+- **Inside the allowed sites, the AI can click anything**, with whatever accounts are logged in, and dialogs such as "Are you
+  sure?" are accepted. It is told not to buy, send or delete unless you asked for it, but that is an instruction, not a
+  lock.
 
 ## Proxies and data usage
 

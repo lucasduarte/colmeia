@@ -120,7 +120,7 @@ test('os tipos da tela têm os mesmos campos que o núcleo manda', () => {
   const core = readdirSync(new URL('../../crates/core/src/', import.meta.url)).filter((f) => f.endsWith('.rs')).flatMap((f) => structs(read(`crates/core/src/${f}`)));
   const inside = (type: string, field: string) => [...members(types.get(type)!.get(field)!).keys()];
   // Fora destes, um campo que só o núcleo conhece é um que a tela esqueceu.
-  const HIDDEN: Record<string, string[]> = { Profile: ['cookiesFrom', 'cookiesEngine'], Settings: ['profilesDir', 'trayTold', 'browserRegistered'], Schedule: ['zoneMinutes'], ProxyCheck: ['latitude', 'longitude'], Local: ['source', 'place'] };
+  const HIDDEN: Record<string, string[]> = { Profile: ['cookiesFrom', 'cookiesEngine'], Settings: ['profilesDir', 'trayTold', 'browserRegistered'], Schedule: ['zoneMinutes'], ProxyCheck: ['latitude', 'longitude'], Local: ['source', 'place'], Found: ['site'] };
   const same = (name: string, fields: string[], struct = name) => {
     const found = core.filter(([n]) => n === struct);
     assert.equal(found.length, 1, `a struct ${struct}`);
@@ -212,4 +212,16 @@ test('as cores existem e o texto se lê nos dois temas', () => {
   const own = [...css.matchAll(/background: light-dark\((#\w{6}), (#\w{6})\); color: light-dark\((#\w{6}), (#\w{6})\)/g)];
   assert.ok(own.length > 1);
   for (const [rule, a, b, c, d] of own) assert.ok(Math.min(contrast(a, c), contrast(b, d)) >= 4.5, rule);
+});
+
+// Quem saía da janela sem ler o erro voltava e já não o achava: `attempt` limpa os avisos anteriores, e aqui ninguém pediu nada.
+test('voltar para a janela não apaga um erro da tela', () => {
+  let found = 0;
+  for (const { file, code } of sources()) for (const [, name] of code.matchAll(/window\.addEventListener\('focus', (\w+)\)/g)) {
+    const [, body] = new RegExp(`const ${name} = ([^\\n]*)`).exec(code) ?? [];
+    assert.ok(body, `${file}: ${name} não foi achada`);
+    assert.doesNotMatch(body, /\battempt\(/, file);
+    found++;
+  }
+  assert.ok(found >= 3, `só ${found}`);
 });

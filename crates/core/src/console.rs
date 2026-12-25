@@ -25,7 +25,7 @@ use windows::{
         Foundation::HANDLE,
         System::{
             Console::{SetConsoleCtrlHandler, SetConsoleTitleW, SetStdHandle, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-            Threading::CREATE_NEW_CONSOLE,
+            Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW},
         },
     },
 };
@@ -34,7 +34,9 @@ pub const PROGRAM: &str = "colmeia-console.exe";
 /// Como o `colmeia-console` acha o app: a porta e o token, cifrados para este usuário do Windows.
 const LINK: &str = "console.bin";
 /// A pasta em que os assistentes trabalham, longe dos dados do app e dos projetos da pessoa.
-const ROOM: &str = "assistente";
+pub(crate) const ROOM: &str = "assistente";
+/// O que o assistente que trabalha sozinho precisa saber, num arquivo da pasta dele.
+pub(crate) const RULES: &str = "regras.txt";
 fn closed() -> String {
     t!("a Colmeia não respondeu. Abra o app e ligue os assistentes em API e ajustes > Assistentes de IA")
 }
@@ -49,10 +51,15 @@ struct Link {
 pub(crate) fn save_link(dir: &Path, s: Option<&Settings>) -> Result<()> {
     let file = dir.join(LINK);
     match s.filter(|s| s.mcp_enabled) {
-        Some(s) => secret::write_file(&file, &serde_json::to_vec(&Link { port: s.api_port, token: s.mcp_token.clone() })?),
+        Some(s) => write_link(dir, s.api_port, &s.mcp_token),
         None if file.exists() => Ok(std::fs::remove_file(file)?),
         None => Ok(()),
     }
+}
+
+/// Deixa numa pasta o caminho até um servidor, para a ponte que for aberta com ela.
+pub(crate) fn write_link(dir: &Path, port: u16, token: &str) -> Result<()> {
+    secret::write_file(&dir.join(LINK), &serde_json::to_vec(&Link { port, token: token.into() })?)
 }
 
 #[derive(Debug)]
@@ -224,6 +231,8 @@ struct Assistant {
     /// Com uma destas variáveis, ele cobraria a API em vez de usar a assinatura.
     keys: &'static [&'static str],
     site: &'static str,
+    /// Trabalha sem ninguém olhando e aceita ficar só com as ferramentas do app, sem os arquivos e o terminal da pessoa.
+    alone: bool,
 }
 
 /// Onde os instaladores comuns deixam os programas, para quando o `PATH` do app é anterior à instalação.
@@ -232,19 +241,19 @@ const USUAL: [(&str, &str); 2] = [("APPDATA", "npm"), ("LOCALAPPDATA", "Microsof
 const ASSISTANTS: [Assistant; 4] = [
     Assistant {
         id: "claude", name: "Claude Code", program: "claude", plan: k!("Claude Pro ou Max"), place: Some(("USERPROFILE", ".local/bin")),
-        keys: &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"], site: "https://code.claude.com/docs/en/setup",
+        keys: &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"], site: "https://code.claude.com/docs/en/setup", alone: true,
     },
     Assistant {
         id: "codex", name: "Codex", program: "codex", plan: k!("ChatGPT Plus, Pro ou Business"), place: Some(("LOCALAPPDATA", "Programs/OpenAI/Codex/bin")),
-        keys: &["OPENAI_API_KEY", "CODEX_API_KEY"], site: "https://developers.openai.com/codex/cli",
+        keys: &["OPENAI_API_KEY", "CODEX_API_KEY"], site: "https://developers.openai.com/codex/cli", alone: false,
     },
     Assistant {
         id: "antigravity", name: "Antigravity CLI", program: "agy", plan: k!("Conta Google, com ou sem Google AI Pro"), place: Some(("LOCALAPPDATA", "agy/bin")),
-        keys: &[], site: "https://antigravity.google/docs/cli/install",
+        keys: &[], site: "https://antigravity.google/docs/cli/install", alone: false,
     },
     Assistant {
         id: "copilot", name: "GitHub Copilot CLI", program: "copilot", plan: "GitHub Copilot", place: None,
-        keys: &[], site: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+        keys: &[], site: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli", alone: false,
     },
 ];
 
@@ -255,6 +264,8 @@ pub struct Found {
     pub plan: String,
     pub site: &'static str,
     pub installed: bool,
+    /// Serve ao passo "Pedir à IA".
+    pub alone: bool,
 }
 
 fn assistant(id: &str) -> Result<&'static Assistant> {
@@ -262,7 +273,7 @@ fn assistant(id: &str) -> Result<&'static Assistant> {
 }
 
 pub fn assistants() -> Vec<Found> {
-    ASSISTANTS.iter().map(|a| Found { id: a.id, name: a.name, plan: lang::say(a.plan), site: a.site, installed: locate(a).is_some() }).collect()
+    ASSISTANTS.iter().map(|a| Found { id: a.id, name: a.name, plan: lang::say(a.plan), site: a.site, installed: locate(a).is_some(), alone: a.alone }).collect()
 }
 
 fn locate(a: &Assistant) -> Option<PathBuf> {
@@ -325,6 +336,159 @@ pub fn host(dir: &Path, id: &str, request: &str) -> Result<()> {
     // Quem falha logo ao abrir deixou uma explicação na tela. Depois de uma conversa, qualquer código é só a saída.
     ensure!(end.success() || start.elapsed() > Duration::from_secs(10), "o {} fechou com o código {}", a.name, end.code().unwrap_or(-1));
     Ok(())
+}
+
+// Sozinho --------------------------------------------------------------------
+
+/// O nome do servidor na configuração do assistente. As ferramentas chegam a ele como `mcp__colmeia__click`.
+const SERVER: &str = "colmeia";
+
+/// Um assistente que faz uma tarefa e termina, sem janela e sem perguntas.
+#[derive(Clone)]
+pub(crate) struct Alone {
+    a: &'static Assistant,
+    file: PathBuf,
+    /// O `colmeia-console`, por onde ele chega às ferramentas.
+    bridge: PathBuf,
+}
+
+/// O assistente pedido, ou o primeiro instalado que serve.
+pub(crate) fn alone(id: &str) -> Result<Alone> {
+    let (a, file) = if id.trim().is_empty() {
+        let mut usable = ASSISTANTS.iter().filter(|a| a.alone);
+        usable.find_map(|a| Some((a, locate(a)?))).with_context(|| t!("nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA"))?
+    } else {
+        let a = assistant(id.trim())?;
+        ensure!(a.alone, "o {} não serve para este passo: não dá para deixá-lo sem os seus arquivos e o terminal", a.name);
+        (a, locate(a).with_context(|| t!("o {} não está instalado neste computador", a.name))?)
+    };
+    Ok(Alone { a, file, bridge: program()? })
+}
+
+/// Antes desta versão, uma ferramenta que o Claude Code ligasse depois de abrir escapava das travas.
+const OLDEST: [u32; 3] = [2, 1, 295];
+
+/// `2.1.301` em números. O que não se entende conta como antigo.
+fn version(text: &str) -> [u32; 3] {
+    let mut parts = text.split(['.', '-', ' ']).map(|n| n.parse().unwrap_or(0));
+    std::array::from_fn(|_| parts.next().unwrap_or(0))
+}
+
+/// O que se ouviu do assistente até agora.
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// Se ele só tem as ferramentas do app. `None` enquanto não disse quais tem.
+    pub ready: Option<Result<(), String>>,
+    /// A resposta dele, ou o motivo de ter parado.
+    last: String,
+    /// O fim do que saiu fora da conversa, como os erros da linha de comando.
+    noise: Vec<u8>,
+}
+
+impl Heard {
+    pub(crate) fn complain(&mut self, bytes: &[u8]) {
+        self.noise.extend(bytes);
+        let extra = self.noise.len().saturating_sub(8_000);
+        self.noise.drain(..extra);
+    }
+}
+
+impl Alone {
+    /// O Claude Code no lugar indicado.
+    #[cfg(test)]
+    pub(crate) fn at(file: PathBuf, bridge: PathBuf) -> Self {
+        Self { a: &ASSISTANTS[0], file, bridge }
+    }
+
+    pub(crate) fn name(&self) -> &'static str {
+        self.a.name
+    }
+
+    /// O comando que faz uma tarefa, recebida pela entrada, só com as ferramentas do servidor que atende na pasta `room`.
+    ///
+    /// As variáveis do ambiente vão como estão: quem configurou uma chave de API no Windows usa a chave, como em qualquer outro uso do
+    /// programa.
+    pub(crate) fn command(&self, room: &Path, model: &str) -> Result<Command> {
+        let mut server = server(&self.bridge, room, Path::new(""));
+        let mut run = Command::new(&self.file);
+        run.creation_flags(CREATE_NO_WINDOW.0);
+        match self.a.id {
+            "claude" => {
+                server["type"] = json!("stdio");
+                server["timeout"] = json!(600_000);
+                server["alwaysLoad"] = json!(true);
+                let (config, settings) = (room.join("mcp.json"), room.join("settings.json"));
+                std::fs::write(&config, serde_json::to_vec_pretty(&json!({"mcpServers": {SERVER: server}}))?)?;
+                std::fs::write(&settings, json!({"disableAllHooks": true}).to_string())?;
+                run.args(["-p", "--input-format", "text", "--output-format", "stream-json", "--verbose", "--no-session-persistence"]);
+                // Nenhuma ferramenta de fábrica, nenhum outro servidor e nada da configuração da pessoa. Cada trava repete a outra: num
+                // arquivo .cmd, o texto vazio depois de `--tools` poderia se perder.
+                run.args(["--restricted", "--strict-mcp-config", "--setting-sources", "local", "--tools", ""]);
+                run.args(["--disallowedTools", "Bash,PowerShell,Monitor,Read,Edit,Write,NotebookEdit,Glob,Grep,WebFetch,WebSearch,Agent,Skill,Artifact"]);
+                run.args(["--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none"]);
+                run.args(["--allowedTools", &format!("mcp__{SERVER}__*"), "--model", if model.is_empty() { "sonnet" } else { model }]);
+                run.arg("--system-prompt-file").arg(room.join(RULES)).arg("--mcp-config").arg(config).arg("--settings").arg(settings);
+                run.env_remove("CLAUDE_CODE_PLUGIN_DIRS");
+                for (key, value) in [
+                    ("CLAUDE_CODE_RESTRICTED", "1"), ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+                    ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"), ("CLAUDE_CODE_DISABLE_ARTIFACT", "1"), ("DISABLE_AUTOUPDATER", "1"),
+                    // Um `@arquivo` no pedido poria o arquivo na conversa sem usar ferramenta nenhuma. O primeiro nome é das versões novas.
+                    ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"), ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+                ] {
+                    run.env(key, value);
+                }
+            }
+            _ => bail!("ainda não sei ligar o {}", self.a.name),
+        }
+        Ok(run)
+    }
+
+    /// Uma linha da conversa do assistente.
+    pub(crate) fn hear(&self, line: &str, heard: &mut Heard) {
+        let Ok(said) = serde_json::from_str::<Value>(line) else { return heard.complain(line.as_bytes()) };
+        if said["type"] == "system" && said["subtype"] == "init" {
+            let ours = format!("mcp__{SERVER}__");
+            let extra: Vec<&str> = said["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|t| !t.starts_with(&ours) && *t != "EndConversation").collect();
+            let linked = said["mcp_servers"].as_array().into_iter().flatten().any(|s| s["name"] == SERVER && s["status"] != "failed");
+            heard.ready = Some(match (said["tools"].is_array(), extra.is_empty()) {
+                (true, _) if version(said["claude_code_version"].as_str().unwrap_or_default()) < OLDEST => Err(self.outdated()),
+                (true, true) if !linked => Err(t!("o {} não conseguiu se ligar à Colmeia", self.a.name)),
+                (true, true) => Ok(()),
+                // Uma versão nova pode ter uma ferramenta que as travas não conhecem.
+                (true, false) => Err(t!("o {} abriu com ferramentas além das do app ({}), e a tarefa não começou", self.a.name, lang::list(&extra))),
+                (false, _) => Err(t!("o assistente não disse que ferramentas tem")),
+            });
+        } else if said["type"] == "result" {
+            heard.last = said["result"].as_str().or(said["subtype"].as_str()).unwrap_or_default().into();
+        }
+    }
+
+    fn outdated(&self) -> String {
+        t!("a versão instalada do {} é antiga para este passo; atualize-o", self.a.name)
+    }
+
+    /// Por que ele parou antes de dizer que terminou.
+    pub(crate) fn why(&self, heard: &Heard, code: Option<i32>) -> anyhow::Error {
+        if let Some(Err(why)) = &heard.ready {
+            return anyhow::anyhow!("{why}");
+        }
+        let noise = String::from_utf8_lossy(&heard.noise);
+        let last = if heard.last.trim().is_empty() { noise.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default() } else { heard.last.trim() };
+        let (said, name) = (last.to_lowercase(), self.a.name);
+        let any = |words: &[&str]| words.iter().any(|w| said.contains(w));
+        let last: String = last.chars().take(300).collect();
+        anyhow::anyhow!(if any(&["not logged in", "/login", "failed to authenticate", "authentication_failed"]) {
+            t!("o {name} está sem login neste computador. Abra-o em API e ajustes > Assistentes de IA e entre na sua conta")
+        } else if any(&["unknown option", "unexpected argument"]) {
+            self.outdated()
+        } else if any(&["hit your", "usage limit", "rate limit"]) {
+            t!("o limite de uso do {name} acabou: {last}")
+        } else if last.is_empty() {
+            t!("o {} fechou com o código {}", name, code.unwrap_or(-1))
+        } else {
+            t!("o {name} parou antes de terminar: {last}")
+        })
+    }
 }
 
 /// Ctrl+C é do assistente: encerrar este programa deixaria os dois disputando o teclado com o console.

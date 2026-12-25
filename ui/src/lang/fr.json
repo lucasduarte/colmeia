@@ -1487,5 +1487,32 @@
  "Avatar": "Avatar",
  "Gerar outro": "En générer un autre",
  "Mostrar o perfil na janela do navegador": "Afficher le profil sur la fenêtre du navigateur",
- "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "L’avatar, le nom et la couleur s’affichent en haut de la fenêtre, à côté des boutons réduire et fermer. Les sites ne les voient pas."
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "L’avatar, le nom et la couleur s’affichent en haut de la fenêtre, à côté des boutons réduire et fermer. Les sites ne les voient pas.",
+ "IA": "IA",
+ "Pedir à IA": "Demander à l’IA",
+ "passo {place}: falta o pedido": "étape {place} : il manque la demande",
+ "passo {place}: {slot} não pode ir para a IA": "étape {place} : {slot} ne peut pas être envoyé à l’IA",
+ "Pedido": "Demande",
+ "O que a IA deve fazer nesta aba, com as suas palavras": "Ce que l’IA doit faire dans cet onglet, avec vos mots",
+ "Guardar a resposta como (opcional)": "Stocker la réponse dans (facultatif)",
+ "O texto da página e dos campos dela vai para o serviço do {name}, na sua conta. A senha do perfil nunca vai.": "Le texte de la page et de ses champs est envoyé au service de {name}, sur votre compte. Le mot de passe du profil n’est jamais envoyé.",
+ "Nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA.": "Aucun assistant capable de travailler seul n’est installé. Voir API et réglages > Assistants IA.",
+ "Sites permitidos": "Sites autorisés",
+ "Separados por vírgula, cada um com os subdomínios. Vazio, só o site da página aberta.": "Séparés par des virgules, chacun avec ses sous-domaines. Vide : uniquement le site de la page ouverte.",
+ "Assistente": "Assistant",
+ "O primeiro instalado": "Le premier installé",
+ "Modelo##da IA": "Modèle",
+ "Vazio usa o Sonnet. Também aceita haiku, que gasta menos, e opus.": "Vide : Sonnet. Accepte aussi haiku, plus économe, et opus.",
+ "ações no máximo": "actions au maximum",
+ "minutos no máximo": "min au maximum",
+ "{n} ação da IA|{n} ações da IA": {
+  "one": "{n} action de l’IA",
+  "other": "{n} actions de l’IA"
+ },
+ "Dentro de um roteiro, o {name} também trabalha sozinho: use o passo “Pedir à IA”.": "Dans un script, {name} travaille aussi seul : utilisez l’étape « Demander à l’IA ».",
+ "Resumir as novidades de vários sites": "Résumer les nouveautés de plusieurs sites",
+ "A IA lê cada site da lista, como site.com, e guarda um resumo na planilha. Precisa do Claude Code neste computador.": "L’IA lit chaque site de la liste, comme site.com, et ajoute un résumé à la feuille. Nécessite Claude Code sur cet ordinateur.",
+ "Leia esta página e resuma em até três frases o que há de mais importante nela. Não entre em outras páginas.": "Lisez cette page et résumez en trois phrases maximum ce qu’elle contient de plus important. N’ouvrez pas d’autres pages.",
+ "resumos": "résumés",
+ "Resumo": "Résumé"
 }

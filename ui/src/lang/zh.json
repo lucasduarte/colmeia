@@ -1419,5 +1419,31 @@
  "Avatar": "头像",
  "Gerar outro": "换一个",
  "Mostrar o perfil na janela do navegador": "在浏览器窗口上显示配置文件",
- "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "头像、名称和颜色显示在窗口顶部，位于最小化和关闭按钮旁边。网站看不到。"
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "头像、名称和颜色显示在窗口顶部，位于最小化和关闭按钮旁边。网站看不到。",
+ "IA": "AI",
+ "Pedir à IA": "让 AI 执行",
+ "passo {place}: falta o pedido": "步骤 {place}：缺少指令",
+ "passo {place}: {slot} não pode ir para a IA": "步骤 {place}：{slot} 不能发送给 AI",
+ "Pedido": "指令",
+ "O que a IA deve fazer nesta aba, com as suas palavras": "用你自己的话写明 AI 要在此标签页中做什么",
+ "Guardar a resposta como (opcional)": "将回答保存为（可选）",
+ "O texto da página e dos campos dela vai para o serviço do {name}, na sua conta. A senha do perfil nunca vai.": "页面及其字段中的文字会通过你的账号发送到 {name} 的服务。配置文件的密码绝不会发送。",
+ "Nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA.": "没有安装能够独立工作的助手。请查看“API 与设置”>“AI 助手”。",
+ "Sites permitidos": "允许的网站",
+ "Separados por vírgula, cada um com os subdomínios. Vazio, só o site da página aberta.": "用逗号分隔，每个网站都包含其子域名。留空则仅限当前打开页面的网站。",
+ "Assistente": "助手",
+ "O primeiro instalado": "第一个已安装的",
+ "Modelo##da IA": "模型",
+ "Vazio usa o Sonnet. Também aceita haiku, que gasta menos, e opus.": "留空使用 Sonnet。也可以填写消耗更少的 haiku，或 opus。",
+ "ações no máximo": "次操作（上限）",
+ "minutos no máximo": "分钟（上限）",
+ "{n} ação da IA|{n} ações da IA": {
+  "other": "{n} 次 AI 操作"
+ },
+ "Dentro de um roteiro, o {name} também trabalha sozinho: use o passo “Pedir à IA”.": "在脚本中，{name} 也可以独立工作：请使用“让 AI 执行”步骤。",
+ "Resumir as novidades de vários sites": "汇总多个网站的最新内容",
+ "A IA lê cada site da lista, como site.com, e guarda um resumo na planilha. Precisa do Claude Code neste computador.": "AI 读取列表中的每个网站（例如 site.com），并把摘要保存到表格。这台电脑上需要安装 Claude Code。",
+ "Leia esta página e resuma em até três frases o que há de mais importante nela. Não entre em outras páginas.": "阅读此页面，用不超过三句话概括其中最重要的内容。不要打开其他页面。",
+ "resumos": "摘要汇总",
+ "Resumo": "摘要"
 }

@@ -79,5 +79,9 @@ and a malicious page can try to give it orders: use the lowest level that does t
   terminal. Without arguments, it lists the commands that are allowed.
 - **By address.** `http://127.0.0.1:<port>/mcp`, with a token of its own, different from the API's.
 
+An assistant can also do one step of a script by itself, with nobody watching: see
+[Asking the AI](scripts.md#asking-the-ai). That step does not depend on the levels above, nor on the assistants being
+turned on; it has locks of its own.
+
 `colmeia-console.exe` finds the app through `console.bin`, encrypted for the Windows user, and the assistants open in the
 `assistente` folder. Both are in the data folder.

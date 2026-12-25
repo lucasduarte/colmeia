@@ -1487,5 +1487,32 @@
  "Avatar": "Avatar",
  "Gerar outro": "Generate another",
  "Mostrar o perfil na janela do navegador": "Show the profile on the browser window",
- "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "The avatar, name and color appear at the top of the window, next to the minimize and close buttons. Sites can’t see them."
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "The avatar, name and color appear at the top of the window, next to the minimize and close buttons. Sites can’t see them.",
+ "IA": "AI",
+ "Pedir à IA": "Ask the AI",
+ "passo {place}: falta o pedido": "step {place}: missing the request",
+ "passo {place}: {slot} não pode ir para a IA": "step {place}: {slot} can’t be sent to the AI",
+ "Pedido": "Request",
+ "O que a IA deve fazer nesta aba, com as suas palavras": "What the AI should do in this tab, in your own words",
+ "Guardar a resposta como (opcional)": "Save the answer as (optional)",
+ "O texto da página e dos campos dela vai para o serviço do {name}, na sua conta. A senha do perfil nunca vai.": "The text of the page and of its fields goes to the {name} service, on your account. The profile’s password is never sent.",
+ "Nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA.": "No assistant that can work on its own is installed. See API and settings > AI assistants.",
+ "Sites permitidos": "Allowed sites",
+ "Separados por vírgula, cada um com os subdomínios. Vazio, só o site da página aberta.": "Separated by commas, each one with its subdomains. Leave empty for just the site of the open page.",
+ "Assistente": "Assistant",
+ "O primeiro instalado": "The first one installed",
+ "Modelo##da IA": "Model",
+ "Vazio usa o Sonnet. Também aceita haiku, que gasta menos, e opus.": "Leave empty for Sonnet. It also accepts haiku, which uses less, and opus.",
+ "ações no máximo": "actions max",
+ "minutos no máximo": "minutes max",
+ "{n} ação da IA|{n} ações da IA": {
+  "one": "{n} AI action",
+  "other": "{n} AI actions"
+ },
+ "Dentro de um roteiro, o {name} também trabalha sozinho: use o passo “Pedir à IA”.": "Inside a script, {name} can also work on its own: use the “Ask the AI” step.",
+ "Resumir as novidades de vários sites": "Summarize what’s new on several sites",
+ "A IA lê cada site da lista, como site.com, e guarda um resumo na planilha. Precisa do Claude Code neste computador.": "The AI reads each site on the list, such as site.com, and saves a summary to the spreadsheet. It needs Claude Code on this computer.",
+ "Leia esta página e resuma em até três frases o que há de mais importante nela. Não entre em outras páginas.": "Read this page and summarize the most important things on it in up to three sentences. Do not open other pages.",
+ "resumos": "summaries",
+ "Resumo": "Summary"
 }

@@ -1,4 +1,4 @@
-import { lang, t } from './lang.ts';
+import { lang, plain, t } from './lang.ts';
 import type { Condition, Run, Step } from './types';
 
 type Kind = Step['type'];
@@ -12,7 +12,7 @@ const ENGLISH: Record<string, string> = {
   perfil: 'profile', nome: 'name', notas: 'notes', usuario: 'username', senha: 'password', chave2fa: 'key2fa', indice: 'index', linha: 'row', volta: 'iteration', elemento: 'element', texto: 'text',
   titulo: 'title', data: 'date', hora: 'time', aleatorio: 'random', sorteio: 'pick', resultado: 'result', codigo: 'code',
   // As dos exemplos.
-  preco: 'price', valor: 'value', situacao: 'status', produto: 'product',
+  preco: 'price', valor: 'value', situacao: 'status', produto: 'product', resumo: 'summary',
 };
 export const nameOf = (variable: string) => (lang() === 'pt' ? variable : ENGLISH[variable] ?? variable);
 /** A variável como se escreve num campo; `args` vem depois do nome, como em `{{aleatorio:1-100}}`. */
@@ -45,6 +45,9 @@ export const GROUPS: { label: string; steps: Partial<{ [T in Kind]: { label: str
     setVar: { label: t('Definir variável'), make: () => ({ type: 'setVar', name: '', value: '' }) },
     totp: { label: t('Gerar código 2FA'), make: () => ({ type: 'totp', secret: '', name: nameOf('codigo') }) },
     eval: { label: t('Executar JavaScript'), make: () => ({ type: 'eval', code: 'return document.title', name: '' }) },
+  } },
+  { label: t('IA'), steps: {
+    ask: { label: t('Pedir à IA'), make: () => ({ type: 'ask', request: '', sites: '', name: '', assistant: '', model: '', max: 30, minutes: 5 }) },
   } },
   { label: t('Decisões e repetições'), steps: {
     if: { label: t('Se'), make: () => ({ type: 'if', condition: EXISTS, steps: [], otherwise: [] }) },
@@ -151,6 +154,7 @@ export function summary(s: Step): [string, string] {
     case 'select': return [label, t('{text} em {selector}', { text: s.value, selector: s.selector })];
     case 'press': return [label, s.key];
     case 'scroll': return [label, `${s.y} px`];
+    case 'ask': return [label, s.request];
     case 'wait': return [label, t('{min} a {max} s', { min: s.minMs / 1000, max: s.maxMs / 1000 })];
     case 'switchTab': case 'closeTab': return [label, s.target ?? ''];
     default: return [label, 'selector' in s ? s.selector : ''];
@@ -158,6 +162,8 @@ export function summary(s: Step): [string, string] {
 }
 
 const blank = (text: string) => !text.trim();
+/** O que o núcleo recusa num pedido à IA, nos dois nomes. */
+const WITHHELD = ['chave2fa', 'key2fa', 'cartao', 'card', 'cvv'];
 /** O que falta preencher para o passo poder rodar, numa frase com o número dele. Com a lista de roteiros, um que chama outro já apagado também conta. */
 export function missing(s: Step, place: string, scripts?: { id: string }[]): string | null {
   if ('selector' in s && blank(s.selector)) return t('passo {place}: falta o seletor', { place });
@@ -169,6 +175,10 @@ export function missing(s: Step, place: string, scripts?: { id: string }[]): str
     case 'setVar': return blank(s.name) ? t('passo {place}: falta o nome da variável', { place }) : null;
     case 'totp': return blank(s.secret) ? t('passo {place}: falta a chave', { place }) : blank(s.name) ? t('passo {place}: falta o nome da variável', { place }) : null;
     case 'saveRow': return blank(s.columns) ? t('passo {place}: faltam as colunas', { place }) : null;
+    case 'ask': {
+      const slot = s.request.match(/\{\{[^{}]+\}\}/g)?.find((x) => WITHHELD.includes(plain(x.slice(2, -2)).trim()));
+      return blank(s.request) ? t('passo {place}: falta o pedido', { place }) : slot ? t('passo {place}: {slot} não pode ir para a IA', { place, slot }) : null;
+    }
     case 'repeat': return blank(s.times) ? t('passo {place}: falta quantas vezes', { place }) : null;
     case 'forItems': return blank(s.list) ? t('passo {place}: falta o nome da lista', { place }) : null;
     case 'runScript': return blank(s.scriptId) || (scripts && !scripts.some((x) => x.id === s.scriptId)) ? t('passo {place}: falta o roteiro', { place }) : null;

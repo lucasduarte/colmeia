@@ -79,7 +79,7 @@ The shop, people, proxies, addresses and games in the video and in the pictures 
 | **Games** | The tabs you choose show up inside the app, without the browser's bars, with six ways to split the screen |
 | **Sound** | Mute a profile or a tab, or leave a single tab with sound |
 | **Extensions** | Chrome Web Store, Firefox's store, `.crx`, `.xpi`, `.zip` or a folder; for every profile or only the ones you choose |
-| **Automation** | Script recorder and seven ready-made scripts; pauses between steps; loops, conditions, input and output spreadsheets, and two-factor codes; schedules; local HTTP API for Playwright, Puppeteer and Selenium; AI assistants from the console or through MCP |
+| **Automation** | Script recorder and eight ready-made scripts; a step that hands a task to Claude Code, on the sites you allow; pauses between steps; loops, conditions, input and output spreadsheets, and two-factor codes; schedules; local HTTP API for Playwright, Puppeteer and Selenium; AI assistants from the console or through MCP |
 | **Everyday use** | Quick search (Ctrl+K); pages on Ctrl+1 to Ctrl+0; shortcuts that work while a profile's window is in front, and one that hides everything from any program while a profile is open; tray icon; default browser, choosing the profile for each link; light and dark themes |
 | **Languages** | The app and its installer speak English, Portuguese, Spanish, French, German, Russian and Chinese. The language that websites see is another setting, one per profile |
 | **Backup** | One encrypted file with the entire app, made by hand or every day. In an empty app, everything comes back as it was; in an app already in use, it adds or replaces |
@@ -136,7 +136,8 @@ Three ways, from no code to all code:
 
 - **Scripts.** Click **Record** in **Automation**, use the browser, and what you do becomes steps you can edit. Scripts
   have loops, conditions, variables and spreadsheets, run in many profiles at once, with or without a window, and can be
-  scheduled. See the [scripts guide](docs/scripts.md).
+  scheduled. A step can also [hand a task to Claude Code](docs/scripts.md#asking-the-ai) and save its answer. See the
+  [scripts guide](docs/scripts.md).
 - **Local API.** Create, open and close profiles from your own programs, and connect Playwright or Puppeteer to them:
 
   ```js
@@ -151,7 +152,8 @@ Both are described in [Local API and AI assistants](docs/api.md), and both are o
 
 ## Data and security
 
-- **Your data stays with you.** Everything is in `%USERPROFILE%\Colmeia`. No account, no server, no telemetry.
+- **Your data stays with you.** Everything is in `%USERPROFILE%\Colmeia`. No account, no server, no telemetry. The exception
+  is AI, if you use it: the pages it reads go to the assistant's service ([what goes](docs/security.md#what-goes-to-the-ai)).
 - **Nothing from your own browsers enters the profiles.** The app uses only the program, with a separate data folder.
 - **Secrets are encrypted** for your Windows user (DPAPI). A profile can have its own password, which encrypts its data on
   disk when it closes (AES-256-GCM, Argon2id). The backup is encrypted the same way, with a password of its own.

@@ -47,6 +47,17 @@ export const TEMPLATES: Template[] = [
     ],
   },
   {
+    name: t('Resumir as novidades de vários sites'), about: t('A IA lê cada site da lista, como site.com, e guarda um resumo na planilha. Precisa do Claude Code neste computador.'),
+    steps: [
+      { type: 'setVar', name: 'sites', value: 'example.com\nexample.org' },
+      { type: 'forItems', list: 'sites', steps: [
+        { type: 'goto', url: '{{item}}', optional: true },
+        { type: 'ask', request: t('Leia esta página e resuma em até três frases o que há de mais importante nela. Não entre em outras páginas.'), sites: '{{item}}', name: nameOf('resumo'), assistant: '', model: '', max: 10, minutes: 5, optional: true },
+        { type: 'saveRow', file: t('resumos'), columns: `${t('Site')} = {{item}}\n${t('Resumo')} = ${slot('resumo')}\n${t('Conferido')} = ${slot('data')} ${slot('hora')}` },
+      ] },
+    ],
+  },
+  {
     name: t('Coletar uma lista de produtos'), about: t('Lê nome, preço e link de cada item e passa por todas as páginas.'),
     steps: [
       { type: 'goto', url: t('site.com/produtos') },

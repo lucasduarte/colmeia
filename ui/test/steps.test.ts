@@ -41,7 +41,7 @@ for (const id of (Object.keys(LANGS) as Lang[]).filter((id) => id !== 'pt')) tes
   const { TEMPLATES: ready }: { TEMPLATES: typeof TEMPLATES } = await import(`../src/templates.ts?${id}`);
   for (const t of ready) assert.deepEqual(gaps(t.steps), [], t.name);
   assert.deepEqual([...new Set(ready.flatMap((t) => used(t.steps)))].sort(), ['date', 'element', 'email', 'item', 'key2fa', 'name', 'password', 'profile', 'random', 'time', 'username']);
-  assert.deepEqual([...new Set(ready.flatMap((t) => names(t.steps)))].sort(), ['code', 'link', 'name', 'price', 'sites', 'status', 'value']);
+  assert.deepEqual([...new Set(ready.flatMap((t) => names(t.steps)))].sort(), ['code', 'link', 'name', 'price', 'sites', 'status', 'summary', 'value']);
   const code = make('totp');
   assert.equal(code.type === 'totp' && code.name, 'code');
   assert.deepEqual([slot('aleatorio', ':1-100'), slot('url')], ['{{random:1-100}}', '{{url}}']);
@@ -70,8 +70,13 @@ test('todo passo que o núcleo conhece tem lugar na tela, com os mesmos campos e
   same(KEYS, [...press.slice(0, press.indexOf('other =>')).matchAll(/"(\w+)" => \d+/g)].map((m) => m[1]));
 
   // O que falta em cada um logo que ele é posto; os que não estão aqui já podem rodar.
-  const EMPTY = { goto: 'o endereço', waitFor: 'o seletor', switchTab: 'a aba', click: 'o seletor', type: 'o seletor', select: 'o seletor', hover: 'o seletor', upload: 'o seletor', extract: 'o seletor', saveRow: 'as colunas', setVar: 'o nome da variável', totp: 'a chave', if: 'o seletor', while: 'o seletor', forElements: 'o seletor', forItems: 'o nome da lista', runScript: 'o roteiro' };
+  const EMPTY = { goto: 'o endereço', waitFor: 'o seletor', switchTab: 'a aba', click: 'o seletor', type: 'o seletor', select: 'o seletor', hover: 'o seletor', upload: 'o seletor', extract: 'o seletor', saveRow: 'as colunas', setVar: 'o nome da variável', ask: 'o pedido', totp: 'a chave', if: 'o seletor', while: 'o seletor', forElements: 'o seletor', forItems: 'o nome da lista', runScript: 'o roteiro' };
   assert.deepEqual(Object.fromEntries(KINDS.map((k) => [k, missing(make(k), '1')?.replace(/^passo 1: faltam? /, '')]).filter(([, what]) => what)), EMPTY);
+
+  // O núcleo recusaria o pedido só na hora de rodar, quando ninguém está olhando.
+  const asks = (request: string) => missing({ ...make('ask'), request } as Step, '1');
+  for (const slot of ['{{chave2fa}}', '{{ Key2FA }}', '{{cartão}}', '{{card}}', '{{cvv}}']) assert.equal(asks(`Use {{senha}} e ${slot}`), `passo 1: ${slot} não pode ir para a IA`);
+  assert.equal(asks('Entre com {{usuario}} e {{senha}}'), null);
 
   // As variáveis com os dois nomes. As de cartão só o gravador escreve, e a tela não as oferece.
   setLang('en');

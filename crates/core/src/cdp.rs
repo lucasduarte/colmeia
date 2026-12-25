@@ -93,7 +93,16 @@ impl Cdp {
 
     /// `context` é o de um quadro, que no Chromium pode dividir a sessão com a página.
     pub async fn eval_in(&self, session: &str, context: Option<i64>, expression: &str) -> Result<Value> {
-        let mut ask = json!({"expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true});
+        self.evaluate(session, context, json!({"expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true})).await
+    }
+
+    /// Só olha, numa página em que não se confia. Não espera promessas: um `then` que ela pusesse em todos os objetos responderia no
+    /// lugar do resultado. E não conta como gesto da pessoa, que a deixaria abrir janelas.
+    pub async fn peek_in(&self, session: &str, context: Option<i64>, expression: &str) -> Result<Value> {
+        self.evaluate(session, context, json!({"expression": expression, "returnByValue": true})).await
+    }
+
+    async fn evaluate(&self, session: &str, context: Option<i64>, mut ask: Value) -> Result<Value> {
         if let Some(c) = context {
             ask["contextId"] = json!(c);
         }

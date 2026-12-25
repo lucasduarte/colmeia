@@ -5,6 +5,7 @@ extern crate self as colmeia_core;
 pub use colmeia_textos::t;
 
 pub mod ahead;
+pub mod ai;
 pub mod api;
 pub mod app;
 pub mod automation;

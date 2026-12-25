@@ -829,6 +829,12 @@ impl Session {
         self.frames.lock().unwrap().iter().find(|f| f.id == frame).map(|f| f.session.clone())
     }
 
+    /// O quadro de fora de uma sessão: o da aba, ou o que tem sessão própria.
+    pub fn root_frame(&self, sid: &str) -> Option<String> {
+        let own = self.frames.lock().unwrap().iter().find(|f| f.session == sid).map(|f| f.id.clone());
+        own.or_else(|| self.pages.lock().unwrap().iter().find(|p| p.session_id == sid).map(|p| p.target_id.clone()))
+    }
+
     /// Do quadro com esta sessão até a aba: os quadros no caminho, do de dentro para o de fora, e ela.
     pub fn page_of(&self, sid: &str) -> Option<(Vec<Frame>, Page)> {
         let frames = self.frames.lock().unwrap();
@@ -2123,14 +2129,14 @@ impl Job {
     }
 
     /// Encerra todos e espera eles soltarem a porta e os arquivos: quem sai da lista do job ainda pode estar terminando.
-    async fn end(&self) {
+    pub(crate) async fn end(&self) {
         let all = self.pids();
         // SAFETY: o handle é nosso e está aberto.
         let _ = unsafe { TerminateJobObject(self.0, 1) };
         let _ = tokio::task::spawn_blocking(move || all.into_iter().for_each(|pid| { wait_exit(pid, Duration::from_secs(10)); })).await;
     }
 
-    fn add(&self, child: &Child) {
+    pub(crate) fn add(&self, child: &Child) {
         if let Some(h) = child.raw_handle() {
             // SAFETY: `child` está vivo, então o handle é válido.
             if let Err(e) = unsafe { AssignProcessToJobObject(self.0, HANDLE(h as _)) } {
@@ -2166,6 +2172,10 @@ pub(crate) mod fake {
 
     pub fn page(id: &str, url: &str, opener: Option<&str>) -> Page {
         Page { target_id: id.into(), session_id: id.into(), url: url.into(), title: String::new(), opener: opener.map(String::from), wanted: None, private: false, own_eco: None, eco: 0, resting: false, muted: false }
+    }
+
+    pub fn close(s: &Session, target: &str) {
+        s.pages.lock().unwrap().retain(|p| p.target_id != target);
     }
 
     /// Em `dir` ficam a pasta do app, `app`, e a do navegador, `data`. O segundo retorno diz que ele fechou.

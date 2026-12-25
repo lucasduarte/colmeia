@@ -1487,5 +1487,32 @@
  "Avatar": "Avatar",
  "Gerar outro": "Neu erzeugen",
  "Mostrar o perfil na janela do navegador": "Profil im Browserfenster anzeigen",
- "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "Avatar, Name und Farbe stehen oben im Fenster, neben den Schaltflächen zum Minimieren und Schließen. Websites sehen sie nicht."
+ "O avatar, o nome e a cor ficam no alto da janela, ao lado dos botões de minimizar e fechar. Os sites não veem.": "Avatar, Name und Farbe stehen oben im Fenster, neben den Schaltflächen zum Minimieren und Schließen. Websites sehen sie nicht.",
+ "IA": "KI",
+ "Pedir à IA": "KI beauftragen",
+ "passo {place}: falta o pedido": "Schritt {place}: Auftrag fehlt",
+ "passo {place}: {slot} não pode ir para a IA": "Schritt {place}: {slot} darf nicht an die KI gehen",
+ "Pedido": "Auftrag",
+ "O que a IA deve fazer nesta aba, com as suas palavras": "Was die KI in diesem Tab tun soll, in eigenen Worten",
+ "Guardar a resposta como (opcional)": "Antwort speichern als (optional)",
+ "O texto da página e dos campos dela vai para o serviço do {name}, na sua conta. A senha do perfil nunca vai.": "Der Text der Seite und ihrer Felder geht an den Dienst von {name}, über Ihr Konto. Das Passwort des Profils wird nie gesendet.",
+ "Nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA.": "Es ist kein Assistent installiert, der allein arbeiten kann. Siehe „API & Einstellungen“ > „KI-Assistenten“.",
+ "Sites permitidos": "Erlaubte Websites",
+ "Separados por vírgula, cada um com os subdomínios. Vazio, só o site da página aberta.": "Durch Kommas getrennt, jeweils mit den Subdomains. Leer: nur die Website der geöffneten Seite.",
+ "Assistente": "Assistent",
+ "O primeiro instalado": "Der erste installierte",
+ "Modelo##da IA": "Modell",
+ "Vazio usa o Sonnet. Também aceita haiku, que gasta menos, e opus.": "Leer: Sonnet. Möglich sind auch haiku, das weniger verbraucht, und opus.",
+ "ações no máximo": "Aktionen maximal",
+ "minutos no máximo": "Minuten maximal",
+ "{n} ação da IA|{n} ações da IA": {
+  "one": "{n} KI-Aktion",
+  "other": "{n} KI-Aktionen"
+ },
+ "Dentro de um roteiro, o {name} também trabalha sozinho: use o passo “Pedir à IA”.": "In einem Skript arbeitet {name} auch allein: den Schritt „KI beauftragen“ verwenden.",
+ "Resumir as novidades de vários sites": "Neuigkeiten mehrerer Websites zusammenfassen",
+ "A IA lê cada site da lista, como site.com, e guarda um resumo na planilha. Precisa do Claude Code neste computador.": "Die KI liest jede Website der Liste, z. B. site.com, und speichert eine Zusammenfassung in der Tabelle. Dafür muss Claude Code auf diesem Computer installiert sein.",
+ "Leia esta página e resuma em até três frases o que há de mais importante nela. Não entre em outras páginas.": "Lies diese Seite und fasse das Wichtigste darauf in höchstens drei Sätzen zusammen. Öffne keine anderen Seiten.",
+ "resumos": "zusammenfassungen",
+ "Resumo": "Zusammenfassung"
 }

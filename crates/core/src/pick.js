@@ -76,7 +76,12 @@
     if (tag === 'input') return e.type || 'text';
     return e.getAttribute('role') || tag;
   };
-  const label = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || text(e) || e.placeholder || e.title || e.name).slice(0, 100);
+  const label = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || text(e) || e.placeholder || e.title || e.name || e.id).slice(0, 100);
+  /** O que se pode clicar ou preencher. */
+  const usable = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=""],[contenteditable=true],[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=switch],[role=combobox]';
+  /** De que site é o documento para o navegador: um quadro isolado (`sandbox`) não é de nenhum, embora o endereço seja. A página troca este valor, então só
+      vale lido de um mundo à parte. */
+  const site = () => self.origin;
   /** O nome da variável que entra no lugar do que não pode sair da página. */
   const secret = (e) => {
     const auto = (e.autocomplete || '').toLowerCase();
@@ -84,8 +89,15 @@
     if (card) return { number: 'cartao', csc: 'cvv', exp: 'validade', 'exp-month': 'mes_validade', 'exp-year': 'ano_validade' }[card[1]];
     if (auto.includes('one-time-code')) return 'codigo';
     if (e.type === 'password' || /(current|new)-password/.test(auto)) return 'senha';
-    const mask = e.nodeType === 1 && getComputedStyle(e).webkitTextSecurity;
+    // O disfarce passa de quem está por fora para tudo o que há dentro, até para um quadro.
+    const mask = (/^(INPUT|TEXTAREA)$/.test(e.tagName) || e.isContentEditable) && getComputedStyle(e).webkitTextSecurity;
     return mask && mask !== 'none' ? 'senha' : null;
   };
-  return { selector, visible, role, label, clean, secret };
+  /** O que já foi campo de senha continua sendo: o botão de mostrar a senha só troca o tipo dele. Só para o mundo à parte: na página, a lista a denunciaria. */
+  const veiled = (e) => {
+    const all = (globalThis.colmeiaVeiled ??= new WeakSet());
+    if (secret(e) === 'senha') all.add(e);
+    return all.has(e);
+  };
+  return { selector, visible, role, label, clean, secret, veiled, usable, site };
 }

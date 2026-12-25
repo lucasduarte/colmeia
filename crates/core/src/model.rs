@@ -488,6 +488,27 @@ pub enum Action {
     Select { selector: String, value: String },
     Press { key: String },
     Upload { selector: String, path: String },
+    /// Um assistente de IA cumpre o pedido na aba do roteiro, sozinho.
+    Ask {
+        request: String,
+        /// Os únicos em que ele pode agir. Vazio vale só o da página em que a aba está.
+        #[serde(default)]
+        sites: String,
+        /// Onde fica o que ele responder.
+        #[serde(default)]
+        name: String,
+        /// Vazio usa o primeiro instalado.
+        #[serde(default)]
+        assistant: String,
+        /// Vazio usa o do assistente.
+        #[serde(default)]
+        model: String,
+        /// Quantas ações ele pode fazer: abrir, clicar, digitar.
+        #[serde(default = "default_actions")]
+        max: u32,
+        #[serde(default = "default_minutes")]
+        minutes: u32,
+    },
     // Dados
     Extract {
         selector: String,
@@ -547,6 +568,12 @@ pub enum Compare {
 
 fn default_timeout() -> u64 {
     15_000
+}
+fn default_actions() -> u32 {
+    30
+}
+fn default_minutes() -> u32 {
+    5
 }
 
 /// Perfis que abrem juntos, cada janela no seu lugar.
@@ -882,6 +909,7 @@ mod tests {
             (json!({"type": "continue"}), json!({})),
             (json!({"type": "runScript", "scriptId": "s"}), json!({})),
             (json!({"type": "stop"}), json!({"error": true, "message": "m"})),
+            (json!({"type": "ask", "request": "r"}), json!({"sites": "loja.com", "name": "n", "assistant": "claude", "model": "opus", "max": 9, "minutes": 2})),
         ];
         assert_eq!(sorted(actions.iter().map(|(a, _)| a["type"].as_str().unwrap())), names::<Action>(json!({"type": "?"})));
         let full: Vec<Value> = actions.iter().map(|(least, more)| {
@@ -892,7 +920,7 @@ mod tests {
             all
         }).collect();
         let script: Script = same(&json!({"id": "r", "name": "R", "steps": full, "limitMinutes": 9, "updatedAt": "2026-01-01T00:00:00Z"}));
-        assert!(script.steps.len() == 28 && script.steps.iter().all(|s| s.optional));
+        assert!(script.steps.len() == 29 && script.steps.iter().all(|s| s.optional));
         assert_eq!(same::<Action>(&actions[4].0), Action::WaitFor { selector: "a".into(), timeout_ms: 15_000 });
 
         let ops = ["equals", "differs", "contains", "lacks", "greater", "less", "empty", "filled", "matches"];

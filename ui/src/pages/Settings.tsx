@@ -5,7 +5,7 @@ import { AutoEco } from '../Eco';
 import { LANGS, locale, plural, sentences, t } from '../lang';
 import { rich } from '../rich';
 import { call, useApp, type Patch } from '../store';
-import type { Settings } from '../types';
+import type { Found, Settings } from '../types';
 import { Button, Confirm, Dialog, Field, IconButton, Toggle } from '../ui';
 
 const TABS = [['Geral', t('Geral')], ['API', t('API')], ['Assistentes de IA', t('Assistentes de IA')], ['Links', t('Links')], ['Anúncios', t('Anúncios')]] as const;
@@ -201,15 +201,14 @@ await page.goto('https://example.com');`;
 
 const ACCESS = { read: [t('Só ver'), t('Lista perfis e roteiros e lê as páginas abertas.')], write: [t('Ver e organizar'), t('Também cria e altera perfis, abre, fecha e navega.')], full: [t('Tudo'), t('Também clica, digita, executa roteiros e JavaScript nas páginas, com as contas que estiverem logadas.')] } as const;
 
-interface Assistant { id: string; name: string; plan: string; installed: boolean }
-
 function Assistants({ s, change }: Props) {
   const { data, attempt } = useApp();
-  const [info, setInfo] = useState<{ list: Assistant[]; server: { command: string; args: string[] } } | null>(null);
+  const [info, setInfo] = useState<{ list: Found[]; server: { command: string; args: string[] } } | null>(null);
   const [request, setRequest] = useState('');
   // Quem saiu daqui para instalar um assistente volta e já o encontra.
   useEffect(() => {
-    const refresh = () => attempt(async () => setInfo(await call('assistants')));
+    // Sem `attempt`, que apagaria da tela um erro que a pessoa ainda não leu.
+    const refresh = () => call<NonNullable<typeof info>>('assistants').then(setInfo, () => {});
     refresh();
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
@@ -233,6 +232,7 @@ function Assistants({ s, change }: Props) {
         ))}</ul>
         {s.mcpAccess === 'read' && <p className="note">{rich('No nível <b>Só ver</b>, o assistente lê os perfis e as páginas, mas não abre nem clica em nada. Para ele agir, mude o nível logo abaixo.')}</p>}
         {!s.mcpEnabled && <p className="note">{t('Abrir um assistente liga também o servidor MCP.')}</p>}
+        {info?.list.filter((a) => a.alone).map((a) => <p key={a.id} className="note">{t('Dentro de um roteiro, o {name} também trabalha sozinho: use o passo “Pedir à IA”.', { name: a.name })}</p>)}
       </div>
       <div className="card">
         <h2>{t('O que os assistentes podem fazer')}</h2>

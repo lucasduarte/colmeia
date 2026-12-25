@@ -29,9 +29,9 @@ estimate.
 | Feature | Who has it | In Colmeia today | Effort |
 | --- | --- | --- | --- |
 | **Record actions and generate the script**, editable afterwards | Hidemyacc, Donut | ✔ Also inside an `iframe` | Medium |
-| **Ready-made scripts** to copy and adapt | Nstbrowser, BitBrowser | ✔ Seven of them | Small |
+| **Ready-made scripts** to copy and adapt | Nstbrowser, BitBrowser | ✔ Eight of them | Small |
 | **MCP server:** Claude, Cursor, and others control the app | Dolphin, GoLogin, MoreLogin, MultiZen, Donut | ✔ 19 tools, three access levels | Medium |
-| **Ask for the task in plain text** and have the AI carry it out | GoLogin, MoreLogin | ✔ Through MCP, with the assistant you already use | Comes with MCP |
+| **Ask for the task in plain text** and have the AI carry it out | GoLogin, MoreLogin | ✔ Through MCP or the console, with the assistant you already use, or as a step of a script, with Claude Code | Comes with MCP |
 | **Call an address when a profile opens** | Donut | ✔ And when it closes | Small |
 
 MCP was fifth in the previous order. It moved up because it appears in at least five of the apps reviewed.

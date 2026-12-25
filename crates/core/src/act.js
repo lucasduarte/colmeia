@@ -5,8 +5,10 @@
   const inside = (outer, e) => { for (; e; e = e.assignedSlot ?? e.parentNode ?? e.host) if (e === outer) return true; return false; };
   const changed = (e) => { for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, { bubbles: true, composed: true })); };
   const show = (e) => e.scrollIntoView({ block: 'center', behavior: 'instant' });
+  // Pelo protótipo: uma imagem chamada "activeElement" ou "elementFromPoint" toma o lugar do que é do documento.
+  const focused = () => Reflect.get(Document.prototype, 'activeElement', document);
   const under = (x, y) => {
-    let hit = document.elementFromPoint(x, y);
+    let hit = Document.prototype.elementFromPoint.call(document, x, y);
     for (let next = hit; next?.shadowRoot;) {
       next = next.shadowRoot.elementFromPoint(x, y);
       if (!next || next === hit) break;
@@ -81,7 +83,7 @@
         return 'pronto';
       }
       e.focus();
-      let at = document.activeElement;
+      let at = focused();
       while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
       if (!inside(e, at)) return { wait: 'nao-digita' };
       if (e.readOnly) return { wait: 'so-leitura' };
@@ -104,7 +106,7 @@
       const bare = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), left = e.value;
       if (bare(left) === bare(text)) return 'certo';
       const eaten = left && text.endsWith(left) && /^[\p{L}\p{N}]+$/u.test(text.slice(0, -left.length));
-      const adrift = document.activeElement === document.body && text.startsWith(left) && !text.includes('\n');
+      const adrift = focused() === document.body && text.startsWith(left) && !text.includes('\n');
       return eaten || adrift ? 'perdeu' : 'certo';
     },
     choose(v, close) {

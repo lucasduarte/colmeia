@@ -410,7 +410,8 @@ async fn mouse(s: &Session, selector: &str) {
         let p = s.act(&at, "aim()").await.unwrap_or(Value::Null);
         if !p.is_null() && p == last {
             for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
-                let event = json!({"type": t, "x": at.x + p["x"].as_f64().unwrap(), "y": at.y + p["y"].as_f64().unwrap(), "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
+                let (x, y) = at.out(p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap());
+                let event = json!({"type": t, "x": x, "y": y, "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
                 s.cdp.call("Input.dispatchMouseEvent", event, Some(&at.mouse)).await.unwrap();
             }
             return;

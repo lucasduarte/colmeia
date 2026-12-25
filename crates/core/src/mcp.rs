@@ -25,7 +25,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::{collections::VecDeque, sync::{Arc, Mutex}};
+use std::{collections::VecDeque, future::Future, sync::{Arc, Mutex}};
 
 const MODERN: &str = "2026-07-28";
 const VERSIONS: [&str; 4] = [MODERN, "2025-11-25", "2025-06-18", "2025-03-26"];
@@ -41,8 +41,50 @@ const INSTRUCTIONS: &str = k!("Controla os navegadores da Colmeia. Comece por li
 
 // Protocolo ------------------------------------------------------------------
 
+/// O que um servidor MCP oferece a quem se liga a ele.
+pub(crate) trait Kit: Sync {
+    fn about(&self) -> String;
+    fn tools(&self) -> Result<Vec<Value>>;
+    /// `None`: não há ferramenta com este nome.
+    fn call(&self, name: &str, given: &Value) -> impl Future<Output = Option<Result<Value>>> + Send;
+}
+
+/// O app inteiro, até o nível que a pessoa liberou.
+struct Whole(Arc<App>);
+
+impl Whole {
+    /// Lido a cada pedido: a pessoa pode mudar o nível a qualquer hora.
+    fn access(&self) -> Result<(Access, bool)> {
+        self.0.store.settings().map(|s| (s.mcp_access, s.remote_delete))
+    }
+}
+
+impl Kit for Whole {
+    fn about(&self) -> String {
+        lang::say(INSTRUCTIONS)
+    }
+
+    fn tools(&self) -> Result<Vec<Value>> {
+        let access = self.access()?;
+        Ok(TOOLS.iter().filter(|t| t.allowed(access)).map(Tool::describe).collect())
+    }
+
+    async fn call(&self, name: &str, given: &Value) -> Option<Result<Value>> {
+        let tool = TOOLS.iter().find(|t| t.name == name)?;
+        Some(match self.access() {
+            Ok(access) if tool.allowed(access) => call(&self.0, name, given).await,
+            Ok(_) => Err(anyhow::anyhow!(t!("o nível de acesso escolhido na Colmeia não permite {name}"))),
+            Err(e) => Err(e),
+        })
+    }
+}
+
 pub async fn handle(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
-    let Ok(msg) = serde_json::from_slice::<Value>(&body) else { return failure(StatusCode::BAD_REQUEST, Value::Null, -32700, &t!("JSON inválido"), None) };
+    answer(&Whole(app), &headers, &body).await
+}
+
+pub(crate) async fn answer(kit: &impl Kit, headers: &HeaderMap, body: &[u8]) -> Response {
+    let Ok(msg) = serde_json::from_slice::<Value>(body) else { return failure(StatusCode::BAD_REQUEST, Value::Null, -32700, &t!("JSON inválido"), None) };
     let id = msg["id"].clone();
     let Some(method) = msg["method"].as_str().filter(|_| msg.is_object()) else { return failure(StatusCode::BAD_REQUEST, id, -32600, &t!("pedido inválido"), None) };
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -65,30 +107,28 @@ pub async fn handle(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes
         return StatusCode::ACCEPTED.into_response(); // aviso, sem resposta
     }
     let server = json!({"name": "colmeia", "version": env!("CARGO_PKG_VERSION")});
-    let access = match app.store.settings() {
-        Ok(s) => (s.mcp_access, s.remote_delete),
-        Err(e) => return failure(StatusCode::OK, id, -32603, &lang::chain(&e), None),
-    };
     let result = match method {
         "initialize" if !modern => {
             let wanted = params["protocolVersion"].as_str().unwrap_or("");
             let version = VERSIONS[1..].iter().find(|v| **v == wanted).unwrap_or(&VERSIONS[1]);
-            json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": server, "instructions": lang::say(INSTRUCTIONS)})
+            json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": server, "instructions": kit.about()})
         }
         "ping" if !modern => json!({}),
         "server/discover" => json!({
-            "supportedVersions": VERSIONS, "capabilities": {"tools": {}}, "instructions": lang::say(INSTRUCTIONS), "ttlMs": 0, "cacheScope": "private",
+            "supportedVersions": VERSIONS, "capabilities": {"tools": {}}, "instructions": kit.about(), "ttlMs": 0, "cacheScope": "private",
             "_meta": {"io.modelcontextprotocol/serverInfo": server},
         }),
         // Sem prazo de validade: a pessoa pode mudar o nível a qualquer hora.
-        "tools/list" => json!({"tools": TOOLS.iter().filter(|t| t.allowed(access)).map(Tool::describe).collect::<Vec<_>>(), "ttlMs": 0, "cacheScope": "private"}),
+        "tools/list" => match kit.tools() {
+            Ok(tools) => json!({"tools": tools, "ttlMs": 0, "cacheScope": "private"}),
+            Err(e) => return failure(StatusCode::OK, id, -32603, &lang::chain(&e), None),
+        },
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
-            let Some(tool) = TOOLS.iter().find(|t| t.name == name) else { return failure(StatusCode::OK, id, -32602, &t!("ferramenta desconhecida: {name}"), None) };
-            let done = if tool.allowed(access) { call(&app, name, &params["arguments"]).await } else { Err(anyhow::anyhow!(t!("o nível de acesso escolhido na Colmeia não permite {name}"))) };
-            match done {
-                Ok(content) => json!({"content": [content], "isError": false}),
-                Err(e) => json!({"content": [text(crate::plain::reason(&e))], "isError": true}),
+            match kit.call(name, &params["arguments"]).await {
+                None => return failure(StatusCode::OK, id, -32602, &t!("ferramenta desconhecida: {name}"), None),
+                Some(Ok(content)) => json!({"content": [content], "isError": false}),
+                Some(Err(e)) => json!({"content": [text(crate::plain::reason(&e))], "isError": true}),
             }
         }
         _ => return failure(if modern { StatusCode::NOT_FOUND } else { StatusCode::OK }, id, -32601, &t!("método desconhecido"), None),
@@ -108,18 +148,18 @@ fn failure(status: StatusCode, id: Value, code: i32, message: &str, data: Option
     (status, Json(json!({"jsonrpc": "2.0", "id": id, "error": error}))).into_response()
 }
 
-fn text(t: impl Into<String>) -> Value {
+pub(crate) fn text(t: impl Into<String>) -> Value {
     json!({"type": "text", "text": t.into()})
 }
 
 // Ferramentas ----------------------------------------------------------------
 
-struct Tool {
-    name: &'static str,
-    access: Access,
-    about: &'static str,
+pub(crate) struct Tool {
+    pub(crate) name: &'static str,
+    pub(crate) access: Access,
+    pub(crate) about: &'static str,
     /// `nome: tipo` ou `nome?: tipo`, e a explicação.
-    fields: &'static [(&'static str, &'static str, &'static str)],
+    pub(crate) fields: &'static [(&'static str, &'static str, &'static str)],
 }
 
 const PROFILE: (&str, &str, &str) = ("profileId", "string", k!("Id do perfil, de list_profiles"));
@@ -167,7 +207,7 @@ impl Tool {
         self.access <= access && (delete || self.name != DELETES)
     }
 
-    fn describe(&self) -> Value {
+    pub(crate) fn describe(&self) -> Value {
         let mut properties = Map::new();
         for (name, kind, about) in self.fields {
             let mut p = match *kind {
@@ -259,7 +299,7 @@ async fn call(app: &Arc<App>, name: &str, given: &Value) -> Result<Value> {
         }
         "page_elements" => {
             let (s, page) = page(app, &a).await?;
-            let mut all = elements(&s, &page.session_id).await?;
+            let mut all = elements(&s, &page.session_id, |_| true).await?;
             hide(&mut all, &app.store.profile(id)?.account.password);
             show(all)
         }
@@ -362,8 +402,9 @@ fn status(app: &App, name: Option<&str>) -> Result<Option<String>> {
     found.map(Some).with_context(|| t!("status não encontrado: {name}"))
 }
 
-/// Os elementos da página e, com o seletor já completo, os dos quadros visíveis dela.
-async fn elements(s: &Session, sid: &str) -> Result<Value> {
+/// Os elementos da página e, com o seletor já completo, os dos quadros visíveis dela. Quem não passa em `allowed`, que recebe a
+/// origem de cada documento, fica de fora com tudo o que tem dentro.
+pub(crate) async fn elements(s: &Session, sid: &str, allowed: impl Fn(&str) -> bool) -> Result<Value> {
     let (mut total, mut list) = (0, vec![]);
     let mut frames = VecDeque::from([String::new()]);
     let mut seen = 0;
@@ -371,13 +412,16 @@ async fn elements(s: &Session, sid: &str) -> Result<Value> {
         let room = MAX_ELEMENTS.saturating_sub(list.len());
         let found = async {
             let at = s.reach(sid, &format!("{prefix}html")).await?;
-            s.eval_at(&at, &format!("({})({FIND}, {}, {room})", include_str!("outline.js"), pick())).await
+            s.peek_at(&at, &format!("({})({FIND}, {}, {room})", include_str!("outline.js"), pick())).await
         };
         let mut found = match found.await {
             Ok(f) => f,
             Err(e) if prefix.is_empty() => return Err(e),
             Err(_) => continue, // o quadro fechou ou ainda não abriu
         };
+        if !allowed(found["origin"].as_str().unwrap_or("")) {
+            continue;
+        }
         total += found["total"].as_u64().unwrap_or(0);
         for e in found["elements"].as_array_mut().into_iter().flatten() {
             e["selector"] = json!(format!("{prefix}{}", e["selector"].as_str().unwrap_or("")));
@@ -394,7 +438,7 @@ async fn elements(s: &Session, sid: &str) -> Result<Value> {
 }
 
 /// Um campo de senha com o texto à mostra não se declara como tal. A lista corta o que é comprido, a senha também.
-fn hide(all: &mut Value, password: &str) {
+pub(crate) fn hide(all: &mut Value, password: &str) {
     let is_it = |v: &Value| v.as_str().is_some_and(|v| v == password || v.encode_utf16().count() >= MAX_VALUE && password.starts_with(v.trim_end_matches('\u{fffd}')));
     for e in all["elements"].as_array_mut().into_iter().flatten().filter(|e| !password.is_empty() && is_it(&e["value"])) {
         e["value"] = json!(t!("(senha)"));

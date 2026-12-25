@@ -1,12 +1,12 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { ArrowDown, ArrowUp, FolderOpen, Plus, SlidersHorizontal, Timer, X } from 'lucide-react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { plural, t } from '../lang';
 import { rich } from '../rich';
 import { become, blocksOf, byText, canBecome, COMPARE, count, gaps, GROUPS, inside, KEYS, loose, make, move, names, paced, pause, pauses, pauseTime, retimed, slot, summary, tight, withIds } from '../steps';
 import { lostEngine } from '../pending';
 import { call, useApp } from '../store';
-import type { Condition, Script, Step } from '../types';
+import type { Condition, Found, Script, Step } from '../types';
 import { Button, Confirm, Dialog, Field, IconButton, NumberInput, Toggle, useLeave } from '../ui';
 
 const focus = (uid: number | undefined, what: string) => setTimeout(() => {
@@ -142,7 +142,7 @@ function Item({ step: s, place, edges, gap, onChange, onRemove, ...rest }: { ste
   );
 }
 
-const customized = (s: Step) => !!s.optional || (s.type === 'type' && (s.clear || s.delayMs > 0)) || (s.type === 'extract' && (!!s.attribute || !!s.pattern || s.all));
+const customized = (s: Step) => !!s.optional || (s.type === 'type' && (s.clear || s.delayMs > 0)) || (s.type === 'extract' && (!!s.attribute || !!s.pattern || s.all)) || (s.type === 'ask' && (!!s.sites || !!s.assistant || !!s.model || s.max !== 30 || s.minutes !== 5));
 
 const text = (label: string, value: string, set: (v: string) => void) => <input key={label} aria-label={label} placeholder={label} spellCheck={false} value={value} onChange={(e) => set(e.target.value)} />;
 const number = (label: string, value: number, set: (v: number) => void, step = 0.5) => <label key={label} className="inline"><NumberInput step={step} min={step < 1 ? 0 : undefined} value={value} onChange={set} />{label}</label>;
@@ -171,6 +171,7 @@ function Fields({ step: s, self, onChange }: { step: Step; self: string; onChang
     case 'totp': return <>{text(t('Chave ou {{coluna}}'), s.secret, (secret) => onChange({ ...s, secret }))}{text(t('Guardar como'), s.name, (name) => onChange({ ...s, name }))}</>;
     case 'saveRow': return <>{text(t('Nome do arquivo'), s.file, (file) => onChange({ ...s, file }))}<textarea aria-label={t('Colunas')} rows={3} spellCheck={false} placeholder={`${t('Produto')} = ${slot('produto')}\n${t('Preço')} = ${slot('preco')}`} value={s.columns} onChange={(e) => onChange({ ...s, columns: e.target.value })} /></>;
     case 'eval': return <><textarea aria-label={t('Código')} rows={3} className="mono" spellCheck={false} value={s.code} onChange={(e) => onChange({ ...s, code: e.target.value })} />{text(t('Guardar retorno como'), s.name, (name) => onChange({ ...s, name }))}</>;
+    case 'ask': return <Ask step={s} onChange={onChange} />;
     case 'if': return <If value={s.condition} onChange={(condition) => onChange({ ...s, condition })} />;
     case 'while': return <><If value={s.condition} onChange={(condition) => onChange({ ...s, condition })} />{number(t('voltas no máximo'), s.max, (v) => onChange({ ...s, max: Math.max(1, Math.round(v)) }), 1)}</>;
     case 'repeat': return <>{text(t('Quantas vezes'), s.times, (times) => onChange({ ...s, times }))}<span className="dim">{t('vezes')}</span></>;
@@ -190,6 +191,7 @@ function Fields({ step: s, self, onChange }: { step: Step; self: string; onChang
 
 function Extra({ step: s, onChange }: { step: Step; onChange: (s: Step) => void }) {
   if (s.type === 'type') return <>{check(t('Apagar o que já está no campo'), s.clear, (clear) => onChange({ ...s, clear }))}{number(t('ms entre as teclas'), s.delayMs, (v) => onChange({ ...s, delayMs: Math.max(0, Math.round(v)) }), 10)}</>;
+  if (s.type === 'ask') return <AskExtra step={s} onChange={onChange} />;
   if (s.type === 'extract') {
     return (
       <>
@@ -200,6 +202,55 @@ function Extra({ step: s, onChange }: { step: Step; onChange: (s: Step) => void 
     );
   }
   return null;
+}
+
+interface AskProps { step: Step & { type: 'ask' }; onChange: (s: Step) => void }
+
+/** Os assistentes que trabalham sozinhos; `null` até o núcleo responder. */
+function useAlone(): Found[] | null {
+  const [all, setAll] = useState<Found[] | null>(null);
+  useEffect(() => {
+    // Sem `attempt`, que apagaria da tela um erro que a pessoa ainda não leu: aqui ninguém pediu nada.
+    const look = () => call<{ list: Found[] }>('assistants').then((r) => setAll(r.list.filter((a) => a.alone)), () => {});
+    look();
+    // A pessoa pode ter ido instalar um e voltado.
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
+  }, []);
+  return all;
+}
+
+function Ask({ step: s, onChange }: AskProps) {
+  const all = useAlone();
+  const who = all?.find((a) => a.installed && (!s.assistant || a.id === s.assistant));
+  return (
+    <>
+      <textarea aria-label={t('Pedido')} rows={3} placeholder={t('O que a IA deve fazer nesta aba, com as suas palavras')} value={s.request} onChange={(e) => onChange({ ...s, request: e.target.value })} />
+      {text(t('Guardar a resposta como (opcional)'), s.name, (name) => onChange({ ...s, name }))}
+      {who && <span className="note">{t('O texto da página e dos campos dela vai para o serviço do {name}, na sua conta. A senha do perfil nunca vai.', { name: who.name })}</span>}
+      {all && !who && <span className="note warn">{t('Nenhum assistente que trabalhe sozinho está instalado. Veja em API e ajustes > Assistentes de IA.')}</span>}
+    </>
+  );
+}
+
+/** Onde ela pode agir, quem faz e até quanto. */
+function AskExtra({ step: s, onChange }: AskProps) {
+  const all = useAlone() ?? [];
+  const whole = (v: number, most: number) => Math.min(most, Math.max(1, Math.round(v)));
+  return (
+    <>
+      <Field label={t('Sites permitidos')} hint={t('Separados por vírgula, cada um com os subdomínios. Vazio, só o site da página aberta.')}><input spellCheck={false} placeholder={t('site.com')} value={s.sites} onChange={(e) => onChange({ ...s, sites: e.target.value })} /></Field>
+      <Field label={t('Assistente')}>
+        <select value={s.assistant} onChange={(e) => onChange({ ...s, assistant: e.target.value })}>
+          <option value="">{t('O primeiro instalado')}</option>
+          {all.map((a) => <option key={a.id} value={a.id}>{a.name}{!a.installed && ` · ${t('não instalado')}`}</option>)}
+        </select>
+      </Field>
+      <Field label={t('Modelo##da IA')} hint={t('Vazio usa o Sonnet. Também aceita haiku, que gasta menos, e opus.')}><input spellCheck={false} placeholder="sonnet" value={s.model} onChange={(e) => onChange({ ...s, model: e.target.value })} /></Field>
+      {number(t('ações no máximo'), s.max, (v) => onChange({ ...s, max: whole(v, 500) }), 1)}
+      {number(t('minutos no máximo'), s.minutes, (v) => onChange({ ...s, minutes: whole(v, 240) }), 1)}
+    </>
+  );
 }
 
 function If({ value: c, onChange }: { value: Condition; onChange: (c: Condition) => void }) {

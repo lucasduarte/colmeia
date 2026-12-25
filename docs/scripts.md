@@ -10,9 +10,9 @@ it to, closes only the ones it opened when it finishes. Within a single profile,
   not recorded: `{{password}}`, from the Account tab, goes in their place. Card details are not recorded either: they
   become `{{card}}`, `{{expiry}}`, `{{expiry_month}}`, `{{expiry_year}}`, and `{{cvv}}`, which you fill in from a
   spreadsheet.
-- **Ready-made scripts:** templates for logging in to an account, checking logins, visiting sites, collecting a list,
-  filling out a form, watching a value, and taking screenshots. Replace the addresses and selectors with the ones for
-  your site.
+- **Ready-made scripts:** templates for logging in to an account, checking logins, visiting sites, summarizing sites
+  with AI, collecting a list, filling out a form, watching a value, and taking screenshots. Replace the addresses and
+  selectors with the ones for your site.
 - **New script:** build one from scratch.
 
 When you run a script, the **Without a window** options under **Window** run the profiles hidden. Profiles with a
@@ -25,6 +25,7 @@ password must already be open.
 | Page | Go to address, wait for element, pause, scroll the page, take a screenshot, open tab, switch to tab, close tab |
 | Elements | Click, type, press a key, choose from list, hover, upload file |
 | Data | Extract data, save to spreadsheet, set variable, generate 2FA code, run JavaScript |
+| AI | [Ask the AI](#asking-the-ai) |
 | Decisions and loops | If, repeat, repeat while, for each element, for each list item, exit the loop, skip to the next iteration, run another script, stop |
 
 - Between one step and the next, **Pause** adds a wait right there, with the same duration as the last one you added.
@@ -49,6 +50,49 @@ password must already be open.
 - **If it fails, continue with the next step** is under "More options" in each step. Without it, a failure stops the
   script in that profile and leaves a screenshot in the results folder.
 - **Stop** marked **as a failure** always stops the script, even inside a step that tolerates errors.
+
+## Asking the AI
+
+**Ask the AI** hands a task, written in your own words, to an AI assistant installed on this computer. The AI works in the
+script's tab and, when it finishes, the script goes on to the next step. It suits pages that change too much for a fixed
+selector, or tasks that need reading: "find the order marked as late and tell me its number".
+
+It works with **Claude Code**, using the account you logged in with there. The other assistants open in the console but
+cannot be used in this step: no tested way was found to run them without access to your files.
+
+- **What it can do.** Read the page, open an address, click, type, choose an option, press a key, scroll and wait, in the
+  script's tab. It has no access to your files, the terminal, other profiles or the tabs that are not the script's.
+- **Where it starts.** If the profile is already open, a script starts in the tab that is in front, even if you opened it.
+  When **Ask the AI** is the first step, that is the page it reads. Begin with **Go to address**, or fill in the allowed
+  sites, so that it does not depend on what is on the screen.
+- **Allowed sites**, under "More options", are separated by commas. Each one includes its subdomains and can have a port or
+  a path, as in `mystore.com/dashboard`, which allows that page and the ones under it. `www.` is ignored, so
+  `www.mystore.com` also allows `account.mystore.com`. Left empty, only the site of the page that is open when the step
+  starts is allowed, without its subdomains: to keep the AI in one subdomain of a large site, such as `mail.google.com`,
+  open it first and leave the field empty. All of that address is then allowed; to limit it to a path, write it in the
+  field. If something leads elsewhere, the app goes back, and the AI does not get to read that page.
+- **The answer** goes into the variable named in **Save the answer as**, ready for a spreadsheet or an **If**.
+- **Limits.** 30 actions and 5 minutes, which you can change. Reading the page does not count as an action, but there is
+  also a limit for everything the AI asks for. A step that runs out of time or of actions without finishing fails. Three
+  assistants work at the same time; with more profiles, the others wait their turn. The wait does not count toward the
+  minutes of the step, only toward the script's own time limit, if you set one.
+- **What it did** appears in the run: pages opened, clicks, typing, choices and keys. Scrolling, waiting and refused
+  attempts also count as actions, but are not listed. Up to 500 are kept per profile in each run. When the AI says it
+  could not do the task, the step fails with the reason it gave.
+- **Tabs.** If the page opens another tab on an allowed site, the AI continues there, and goes back when it closes. If none
+  of the script's tabs is left, the step fails: it never moves to a tab you opened yourself.
+- **Password.** Write `{{password}}` in the step itself, not in a spreadsheet cell, and the app types it, only into a
+  password field of an allowed site. The AI never sees it. In a step like this, allow only the site the password belongs to.
+  `{{key2fa}}`, `{{card}}` and `{{cvv}}` are refused in a request: use the ordinary steps for them.
+- **Model.** Sonnet, unless you write another one, such as `haiku` or `opus`.
+
+The AI can make mistakes, and it can say it is done when it is not. For anything that matters, confirm the result with an
+**If** or **Wait for element** right after it.
+
+Each run of the step is a new conversation and counts toward the limits of your Claude plan. If the `ANTHROPIC_API_KEY`
+or `ANTHROPIC_AUTH_TOKEN` variable is set in Windows, Claude Code uses it instead, and that use is billed separately. Before relying on this
+step, see what is sent out in [What goes to the AI](security.md#what-goes-to-the-ai) and the
+[known limits](limits.md#automation).
 
 ## Selectors
 
@@ -83,11 +127,11 @@ language: `{{perfil}}`, `{{indice}}`, `{{notas}}`, `{{usuario}}`, `{{senha}}`, `
 `{{hora}}`, `{{aleatorio:1-100}}`, `{{sorteio:Hi|Hello}}`, `{{volta}}`, `{{elemento}}`, and `{{linha}}`. If a spreadsheet
 has a column with the same name, the column is used.
 
-"Extract data", "Set variable", "Generate 2FA code", and "Run JavaScript" create others. In JavaScript, the password
-and the 2FA key are given to the code only if it asks for them, as in `vars.password` or `vars.key2fa`, or if the
-words `senha` or `chave2fa` appear anywhere in it. Use `vars.email` or `vars["full name"]`, with the name in lowercase
-and without accents. If the step fails or returns nothing, the variable is left empty instead of keeping the value
-from the previous iteration.
+"Extract data", "Set variable", "Generate 2FA code", "Run JavaScript", and "Ask the AI" create others. In JavaScript,
+the password and the 2FA key are given to the code only if it asks for them, as in `vars.password` or `vars.key2fa`, or
+if the words `senha` or `chave2fa` appear anywhere in it. Use `vars.email` or `vars["full name"]`, with the name in
+lowercase and without accents. If the step fails or returns nothing, the variable is left empty instead of keeping the
+value from the previous iteration.
 
 "Set variable" with text on several lines creates a list, one line per item, to use in "For each list item".
 

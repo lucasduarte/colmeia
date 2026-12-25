@@ -85,7 +85,8 @@ async fn frames(engine: &str) {
         let p = s.act(&place, "aim()").await.unwrap();
         let place = s.reach(&sid, at).await.unwrap(); // a rolagem mudou o canto do quadro
         for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            let event = json!({"type": t, "x": place.x + p["x"].as_f64().unwrap(), "y": place.y + p["y"].as_f64().unwrap(), "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
+            let (x, y) = place.out(p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap());
+            let event = json!({"type": t, "x": x, "y": y, "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
             s.cdp.call("Input.dispatchMouseEvent", event, Some(&place.mouse)).await.unwrap();
         }
         if x.is_none() {

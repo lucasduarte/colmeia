@@ -122,6 +122,7 @@ export type Step = (
   | { type: 'totp'; secret: string; name: string }
   | { type: 'saveRow'; file: string; columns: string }
   | { type: 'eval'; code: string; name: string }
+  | { type: 'ask'; request: string; /** Vazio é só o da página aberta. */ sites: string; name: string; /** Vazio é o primeiro instalado. */ assistant: string; model: string; max: number; minutes: number }
   | { type: 'if'; condition: Condition; steps: Step[]; otherwise: Step[] }
   | { type: 'repeat'; times: string; steps: Step[] }
   | { type: 'while'; condition: Condition; max: number; steps: Step[] }
@@ -150,7 +151,7 @@ export interface Run {
   id: string; scriptName: string; scheduled: boolean; assistant: boolean; startedAt: string; finishedAt: string | null; cancelled: boolean; resultsDir: string; problem: string;
   profiles: {
     profileId: string; name: string; status: 'waiting' | 'running' | 'done' | 'error' | 'cancelled' | 'skipped';
-    step: string; row: number; rows: number; saved: number; message: string; log: string[]; data: Record<string, unknown>;
+    step: string; row: number; rows: number; saved: number; message: string; log: string[]; /** O que a IA fez, na ordem. */ did: string[]; data: Record<string, unknown>;
   }[];
 }
 
@@ -183,6 +184,9 @@ export interface SyncOptions { mouse: boolean; scroll: boolean; keyboard: boolea
 /** `key` é o perfil ou o dia. */
 export interface Traffic { key: string; site: string; up: number; down: number }
 export interface Usage { sites: Traffic[]; days: Traffic[] }
+
+/** Um assistente de IA que o app conhece. `alone`: trabalha sozinho, no passo "Pedir à IA". */
+export interface Found { id: string; name: string; plan: string; installed: boolean; alone: boolean }
 
 export interface Recording { profileId: string; steps: Step[]; notes: string[]; live: boolean }
 

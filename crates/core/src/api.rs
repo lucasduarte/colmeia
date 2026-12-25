@@ -66,7 +66,7 @@ fn router(app: Arc<App>, s: &Settings) -> Result<Router> {
     Ok(all.with_state(app))
 }
 
-fn guard(router: Router<Arc<App>>, token: &str) -> Result<Router<Arc<App>>> {
+pub(crate) fn guard<S: Clone + Send + Sync + 'static>(router: Router<S>, token: &str) -> Result<Router<S>> {
     ensure!(token.len() >= 32, "token da API ausente");
     let expected = Sha256::digest(format!("Bearer {token}"));
     Ok(router.route_layer(middleware::from_fn(move |req: Request, next: Next| async move {

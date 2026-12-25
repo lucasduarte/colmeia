@@ -1183,7 +1183,8 @@ async fn clicks_follow_the_element(engines: [&str; 3]) {
         let p = s[0].act(&place, "aim()").await.unwrap();
         let place = s[0].reach(&sid, at).await.unwrap();
         for t in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            let event = json!({"type": t, "x": place.x + p["x"].as_f64().unwrap(), "y": place.y + p["y"].as_f64().unwrap(), "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
+            let (x, y) = place.out(p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap());
+            let event = json!({"type": t, "x": x, "y": y, "button": if t == "mouseMoved" { "none" } else { "left" }, "clickCount": 1});
             s[0].cdp.call("Input.dispatchMouseEvent", event, Some(&place.mouse)).await.unwrap();
         }
         for (x, engine) in s.iter().zip(engines) {

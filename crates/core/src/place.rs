@@ -373,11 +373,10 @@ fn part(to: &Path, id: &str) -> PathBuf {
 /// Tira o marcador de uma pasta que deixou de ser usada, e a própria pasta se fomos nós que a criamos.
 fn leave(dir: &Path) {
     let others = fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name() != MARK);
-    if !others {
-        let _ = fs::remove_file(dir.join(MARK));
-        if dir.file_name().is_some_and(|n| n == SUBFOLDER) {
-            let _ = fs::remove_dir(dir);
-        }
+    // Um antivírus lendo a pasta nesse instante a prenderia, e ela ficaria vazia no disco da pessoa. A que já não existe não precisa de outra tentativa.
+    let gone = |done: std::io::Result<()>| done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+    if !others && retry(|| gone(fs::remove_file(dir.join(MARK)))).is_ok() && dir.file_name().is_some_and(|n| n == SUBFOLDER) {
+        let _ = retry(|| gone(fs::remove_dir(dir)));
     }
 }
 
@@ -580,6 +579,29 @@ mod tests {
         write(t.disk().join(SUBFOLDER).join("p1/data-brave/x"), "outro");
         assert!(no(&t.disk().join(SUBFOLDER)).contains("já tem dados destes perfis"));
         whole(&s);
+    }
+
+    #[test]
+    fn a_pasta_presa_por_um_instante_tambem_sai() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = Temp::new();
+        let dir = t.disk().join(SUBFOLDER);
+        write(dir.join(MARK), "");
+        // Aberta sem deixar que outros a apaguem, como faz um antivírus.
+        const FOLDER: u32 = 0x0200_0000;
+        let held = fs::OpenOptions::new().read(true).share_mode(3).custom_flags(FOLDER).open(&dir).unwrap();
+        assert!(fs::remove_dir(&dir).is_err());
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        leave(&dir);
+        free.join().unwrap();
+        assert!(names(&t.disk()).is_empty(), "sobrou uma pasta vazia");
+        // Sem pasta nenhuma, não há o que esperar.
+        let start = std::time::Instant::now();
+        leave(&dir);
+        assert!(start.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

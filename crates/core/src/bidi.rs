@@ -284,8 +284,14 @@ impl Bidi {
                 }
                 json!({})
             }
+            // Com `depth`, o que se quer saber é o que há dentro, inclusive num componente fechado.
+            "DOM.describeNode" if !p["depth"].is_null() => {
+                let deep = json!({"maxDomDepth": p["depth"].as_u64(), "includeShadowTree": "all"});
+                let ask = json!({"functionDeclaration": "(e) => e", "target": {"context": sid, "sandbox": crate::reach::WORLD}, "awaitPromise": false, "arguments": [{"sharedId": p["objectId"]}], "serializationOptions": deep});
+                json!({"node": described(&self.ask("script.callFunction", ask).await?["result"])})
+            }
             "DOM.describeNode" => {
-                let ask = json!({"functionDeclaration": "(e) => e.contentWindow", "target": {"context": sid}, "awaitPromise": false, "arguments": [{"sharedId": p["objectId"]}]});
+                let ask = json!({"functionDeclaration": "(e) => e.contentWindow", "target": {"context": sid, "sandbox": crate::reach::WORLD}, "awaitPromise": false, "arguments": [{"sharedId": p["objectId"]}]});
                 let r = self.ask("script.callFunction", ask).await?;
                 json!({"node": {"frameId": r["result"]["value"]["context"]}})
             }
@@ -296,9 +302,9 @@ impl Bidi {
             "Input.dispatchKeyEvent" => self.key(sid, &p).await?,
             "Input.insertText" => {
                 for c in text("text").chars() {
-                    if c == '\n' {
-                        // Enter enviaria o formulário; isto só quebra a linha, onde o campo aceita.
-                        self.evaluate(sid, &json!({"expression": "document.execCommand('insertText', false, '\\n')", "returnByValue": true})).await?;
+                    // Enter enviaria o formulário; isto só quebra a linha, onde o campo aceita. Os de uso privado são teclas neste protocolo, e um deles é o Enter.
+                    if c == '\n' || ('\u{e000}'..='\u{f8ff}').contains(&c) {
+                        self.evaluate(sid, &json!({"expression": format!("document.execCommand('insertText', false, {})", json!(c)), "returnByValue": true})).await?;
                     } else {
                         self.act(sid, keys(&[("keyDown", &c.to_string()), ("keyUp", &c.to_string())]), Some(0)).await?;
                     }
@@ -392,8 +398,13 @@ impl Bidi {
 
     async fn evaluate(&self, sid: &str, p: &Value) -> Result<Value> {
         let by_value = p["returnByValue"] == true;
+        let mut target = json!({"context": sid});
+        // Um mundo à parte, que o código da página não alcança.
+        if !p["contextId"].is_null() {
+            target["sandbox"] = json!(crate::reach::WORLD);
+        }
         let ask = json!({
-            "expression": p["expression"], "target": {"context": sid}, "awaitPromise": p["awaitPromise"] == true,
+            "expression": p["expression"], "target": target, "awaitPromise": p["awaitPromise"] == true,
             "userActivation": p["userGesture"] == true, "resultOwnership": if by_value { "none" } else { "root" },
         });
         // Quem pediu tem o próprio limite; este só evita guardar a espera para sempre.
@@ -711,6 +722,14 @@ fn key_value(key: &str, code: &str) -> Option<String> {
     char::from_u32(c).map(String::from)
 }
 
+/// Um elemento, com o que há dentro, no formato do Chromium.
+fn described(node: &Value) -> Value {
+    let v = &node["value"];
+    let within: Vec<Value> = v["children"].as_array().into_iter().flatten().map(described).collect();
+    let shadow: Vec<Value> = Some(&v["shadowRoot"]).filter(|s| s.is_object()).map(described).into_iter().collect();
+    json!({"nodeName": v["localName"], "shadowRootType": v["mode"], "children": within, "shadowRoots": shadow})
+}
+
 /// O protocolo descreve cada valor com o tipo dele; aqui volta a ser o JSON de sempre.
 fn plain(v: &Value) -> Value {
     fn walk<'a>(v: &'a Value, seen: &mut HashMap<&'a str, Value>) -> Value {
@@ -747,6 +766,16 @@ fn plain(v: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn um_componente_fechado_mostra_o_que_tem() {
+        let node = |v: Value| json!({"type": "node", "sharedId": "x", "value": v});
+        let frame = node(json!({"nodeType": 1, "localName": "iframe", "children": []}));
+        let root = node(json!({"nodeType": 11, "mode": "closed", "children": [node(json!({"nodeType": 1, "localName": "p", "children": [frame]}))]}));
+        let d = described(&node(json!({"nodeType": 1, "localName": "x-a", "children": [], "shadowRoot": root})));
+        assert_eq!((&d["shadowRoots"][0]["shadowRootType"], &d["shadowRoots"][0]["children"][0]["children"][0]["nodeName"]), (&json!("closed"), &json!("iframe")));
+        assert_eq!(described(&node(json!({"localName": "p", "shadowRoot": null})))["shadowRoots"], json!([]));
+    }
 
     #[test]
     fn valores_da_pagina() {

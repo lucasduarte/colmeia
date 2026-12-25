@@ -1,7 +1,7 @@
 //! Roteiros: passos, condições e repetições executados numa janela.
 
 use crate::{
-    cdp, lang,
+    ai, cdp, lang,
     model::*,
     reach::Place,
     session::{normalize_url, FocusBy, Page, Session},
@@ -66,6 +66,8 @@ pub struct RunProfile {
     pub message: String,
     /// Falhas que não interromperam o roteiro.
     pub log: Vec<String>,
+    /// O que a IA fez, na ordem.
+    pub did: Vec<String>,
     pub data: Value,
 }
 
@@ -82,6 +84,8 @@ pub enum Report {
     Data(String, Value),
     Saved,
     Ignored(String),
+    /// Uma ação da IA, como a pessoa a lê depois.
+    Did(String),
 }
 
 pub struct Runner<'a> {
@@ -114,9 +118,16 @@ pub struct Tabs {
     keys: Option<(String, String)>,
     /// Passo atual, como "3.2".
     step: String,
+    /// A IA trabalha só nas abas do roteiro: sem nenhuma delas, o passo acaba, em vez de ir para uma que a pessoa esteja usando.
+    pub(crate) bound: bool,
 }
 
 impl Tabs {
+    /// Se o roteiro já teve uma aba, ficar sem nenhuma não é começar pela que está na frente.
+    pub(crate) fn bind(&mut self) {
+        self.bound = !self.known.is_empty();
+    }
+
     /// Começa numa aba escolhida, em vez da que está na frente.
     pub fn at(target: String) -> Self {
         Self { trail: vec![target], ..Default::default() }
@@ -314,36 +325,7 @@ impl Runner<'_> {
             }
             Action::Type { selector, text, clear, delay_ms } => {
                 let (selector, text) = (self.fill(selector).await?, self.fill(text).await?);
-                let (at, _) = self.wait(&selector, "show()", WAIT_MS).await?;
-                self.in_use(&at.sid).await?;
-                let mut field = selector.clone();
-                for again in [true, false] {
-                    let clear = *clear || !again;
-                    let (at, ready) = self.wait(&field, &format!("focus({clear}, {}, {})", json!(text), lang::date_format().starts_with("%m")), WAIT_MS).await?;
-                    if ready == "digitar" || ready == "limpo" {
-                        if clear {
-                            self.press(&at.sid, "Delete").await?;
-                        }
-                        type_slowly(&self.session, &at.sid, &text, *delay_ms).await?;
-                    }
-                    if !again || ready != "limpo" {
-                        break;
-                    }
-                    // O campo novo pode não atender pelo seletor do antigo: aí vale o que está com o cursor.
-                    let cursor = selector.rsplit_once(" >> ").map_or(":focus".into(), |(area, _)| format!("{area} >> :focus"));
-                    let mut lost = None;
-                    for s in [selector.clone(), cursor] {
-                        // A página pode ter mudado com o que foi digitado, e aí não há o que conferir.
-                        if let Ok(Some((_, v))) = self.attempt(&s, &format!("typed({})", json!(text))).await {
-                            lost = (v == "perdeu").then_some(s);
-                            break;
-                        }
-                    }
-                    match lost {
-                        Some(s) => field = s,
-                        None => break,
-                    }
-                }
+                self.type_in(&selector, &text, *clear, *delay_ms, None).await?;
             }
             Action::Select { selector, value } => {
                 let (selector, value) = (self.fill(selector).await?, self.fill(value).await?);
@@ -352,11 +334,7 @@ impl Runner<'_> {
             Action::Press { key } => {
                 let sid = self.sid().await?;
                 drawn(&self.session, &sid).await;
-                let last = self.tabs.lock().unwrap().keys.clone().filter(|(tab, _)| *tab == sid);
-                let frame = match last {
-                    Some((_, frame)) => frame,
-                    None => self.session.typing_in(&sid).await.unwrap_or_else(|_| sid.clone()),
-                };
+                let frame = self.keyboard(&sid).await;
                 self.in_use(&frame).await?;
                 // O quadro do último clique pode ter fechado.
                 if let Err(e) = self.press(&frame, key).await {
@@ -372,6 +350,11 @@ impl Runner<'_> {
                 let at = self.exists(&selector, WAIT_MS).await?;
                 let object = self.session.object(&at).await?;
                 self.session.cdp.call("DOM.setFileInputFiles", json!({"files": [path], "objectId": object}), Some(&at.sid)).await.context(t!("o elemento não é um campo de arquivo"))?;
+            }
+
+            Action::Ask { request, sites, name, assistant, model, max, minutes } => {
+                let ask = ai::Ask { request, sites, name, assistant, model, max: *max, minutes: *minutes };
+                self.ask(ask, place).await?;
             }
 
             Action::Extract { selector, name, attribute, pattern, all } => {
@@ -559,7 +542,7 @@ impl Runner<'_> {
 
     // Página -----------------------------------------------------------------
 
-    fn keep(&mut self, name: &str, value: Value) {
+    pub(crate) fn keep(&mut self, name: &str, value: Value) {
         self.put(name, value.clone());
         (self.report)(Report::Data(if name.trim().is_empty() { t!("resultado") } else { name.trim().to_string() }, value));
     }
@@ -570,7 +553,7 @@ impl Runner<'_> {
     }
 
     /// Se o passo falhar, o valor da volta anterior não pode passar pelo desta.
-    fn forget(&mut self, name: &str) {
+    pub(crate) fn forget(&mut self, name: &str) {
         self.put(name, json!(""));
     }
 
@@ -579,12 +562,13 @@ impl Runner<'_> {
     }
 
     /// A aba do roteiro: começa na que está à frente e passa para a que a página abrir.
-    async fn page(&self) -> Result<Page> {
+    pub(crate) async fn page(&self) -> Result<Page> {
         let pages = self.session.pages();
         let current = self.tabs.lock().unwrap().follow(&pages);
         if let Some(p) = current {
             return Ok(p);
         }
+        ensure!(!self.tabs.lock().unwrap().bound, "a aba do roteiro foi fechada");
         let p = self.session.active_page().await?;
         let mut t = self.tabs.lock().unwrap();
         t.trail.push(p.target_id.clone());
@@ -597,7 +581,7 @@ impl Runner<'_> {
     }
 
     /// Além das variáveis do roteiro, `{{url}}` e `{{titulo}}` são os da aba na hora do uso.
-    async fn fill(&self, text: &str) -> Result<String> {
+    pub(crate) async fn fill(&self, text: &str) -> Result<String> {
         if self.literal || !text.contains("{{") {
             return Ok(text.to_string());
         }
@@ -617,7 +601,7 @@ impl Runner<'_> {
 
     /// Se o clique ou a tecla abriu outra página, espera ela carregar. Sem isso, o passo seguinte
     /// ainda agiria na página antiga.
-    async fn settle(&self) -> Result<()> {
+    pub(crate) async fn settle(&self) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let started = Instant::now();
         while self.session.is_loading(&self.page().await?) && started.elapsed() < Duration::from_secs(20) {
@@ -626,7 +610,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn goto(&self, sid: &str, url: &str) -> Result<()> {
+    pub(crate) async fn goto(&self, sid: &str, url: &str) -> Result<()> {
         let mut first = true;
         loop {
             let r = self.session.go(sid, url)?.wait(crate::cdp::LIMIT).await?;
@@ -729,14 +713,14 @@ impl Runner<'_> {
     }
 
     /// Espera o elemento parar no lugar e devolve onde tocar. Para um clique, ele também precisa estar ativado.
-    async fn aim(&self, selector: &str, click: bool) -> Result<(Place, f64, f64)> {
+    pub(crate) async fn aim(&self, selector: &str, click: bool) -> Result<(Place, f64, f64)> {
         self.in_use(&self.sid().await?).await?;
         let mut last = (f64::NAN, f64::NAN);
         let mut found: Option<Instant> = None;
         loop {
             let (at, v) = self.wait(selector, "aim()", WAIT_MS).await?;
             let since = found.get_or_insert_with(Instant::now).elapsed();
-            let (x, y) = (at.x + v["x"].as_f64().unwrap_or(0.0), at.y + v["y"].as_f64().unwrap_or(0.0));
+            let (x, y) = at.out(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));
             let moved = !((x - last.0).abs() < 1.0 && (y - last.1).abs() < 1.0);
             last = (x, y);
             if click && v["off"] == true {
@@ -764,7 +748,16 @@ impl Runner<'_> {
 
     /// Faz a aba agir como a que está em uso; sem isto os campos não aceitariam teclas numa janela que está atrás.
     /// `frame` é a sessão do quadro que vai receber as teclas, ou a da própria aba.
-    async fn in_use(&self, frame: &str) -> Result<()> {
+    /// Quem recebe as teclas: o quadro do último passo que clicou ou digitou, ou o que está com o cursor.
+    pub(crate) async fn keyboard(&self, sid: &str) -> String {
+        let last = self.tabs.lock().unwrap().keys.clone().filter(|(tab, _)| tab == sid);
+        match last {
+            Some((_, frame)) => frame,
+            None => self.session.typing_in(sid).await.unwrap_or_else(|_| sid.into()),
+        }
+    }
+
+    pub(crate) async fn in_use(&self, frame: &str) -> Result<()> {
         let tab = self.sid().await?;
         self.tabs.lock().unwrap().keys = Some((tab.clone(), frame.into()));
         // No Firefox basta a aba; no Chromium, um quadro de outro site tem o próprio foco.
@@ -779,7 +772,74 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn mouse(&self, at: &Place, kinds: &[&str], x: f64, y: f64) -> Result<()> {
+    /// Digita num campo. `guard` confere, antes de cada tecla, onde ela vai cair.
+    pub(crate) async fn type_in(&self, selector: &str, text: &str, clear: bool, delay_ms: u64, guard: Option<&ai::Guard<'_>>) -> Result<()> {
+        let secret = guard.is_some_and(|g| g.secret);
+        // Uma senha não entra em nenhum código da página.
+        let given = if secret { "" } else { text };
+        let (at, _) = self.wait(selector, "show()", WAIT_MS).await?;
+        self.in_use(&at.sid).await?;
+        let mut field = selector.to_string();
+        for again in [true, false] {
+            let clear = clear || !again;
+            let (at, ready) = self.wait(&field, &format!("focus({clear}, {}, {})", json!(given), lang::date_format().starts_with("%m")), WAIT_MS).await?;
+            let keys = ready == "digitar" || ready == "limpo";
+            if keys && !self.keys(&at.sid, text, clear, delay_ms, guard).await? {
+                // A página trocou o campo no meio. O que já estava escrito nele não volta.
+                anyhow::ensure!(again && ready == "limpo", "The field lost the cursor before the end of the text. Call look to see what is in it.");
+                continue;
+            }
+            if ready != "limpo" || !again && !secret {
+                break;
+            }
+            // O campo novo pode não atender pelo seletor do antigo: aí vale o que está com o cursor.
+            let cursor = selector.rsplit_once(" >> ").map_or(":focus".into(), |(area, _)| format!("{area} >> :focus"));
+            let mut lost = None;
+            if let Some(guard) = guard.filter(|_| secret) {
+                lost = guard.short(&at.sid, text).await.then(|| selector.to_string());
+                anyhow::ensure!(again || lost.is_none(), "The field did not keep the whole password. Call look.");
+            } else {
+                for s in [selector.to_string(), cursor] {
+                    // A página pode ter mudado com o que foi digitado, e aí não há o que conferir.
+                    if let Ok(Some((_, v))) = self.attempt(&s, &format!("typed({})", json!(text))).await {
+                        lost = (v == "perdeu").then_some(s);
+                        break;
+                    }
+                }
+            }
+            match lost {
+                Some(s) => field = s,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// `false`: o campo perdeu o cursor no meio, e o resto do texto não foi digitado.
+    async fn keys(&self, sid: &str, text: &str, clear: bool, delay_ms: u64, guard: Option<&ai::Guard<'_>>) -> Result<bool> {
+        let Some(guard) = guard else {
+            if clear {
+                self.press(sid, "Delete").await?;
+            }
+            type_slowly(&self.session, sid, text, delay_ms).await?;
+            return Ok(true);
+        };
+        if clear {
+            if !guard.fits(sid).await? {
+                return Ok(false);
+            }
+            self.press(sid, "Delete").await?;
+        }
+        for c in text.chars() {
+            if !guard.fits(sid).await? {
+                return Ok(false);
+            }
+            type_slowly(&self.session, sid, c.encode_utf8(&mut [0; 4]), delay_ms).await?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) async fn mouse(&self, at: &Place, kinds: &[&str], x: f64, y: f64) -> Result<()> {
         for kind in kinds {
             let button = if *kind == "mouseMoved" { "none" } else { "left" };
             let sent = self.session.cdp.call("Input.dispatchMouseEvent", json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": 1}), Some(&at.mouse)).await;
@@ -791,7 +851,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn press(&self, sid: &str, key: &str) -> Result<()> {
+    pub(crate) async fn press(&self, sid: &str, key: &str) -> Result<()> {
         let code = match key {
             "Enter" => 13, "Tab" => 9, "Escape" => 27, "Backspace" => 8, "Delete" => 46,
             "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40,
@@ -858,7 +918,8 @@ async fn poll(s: &Session, sid: &str, expr: &str, timeout_ms: u64) -> Result<Val
 
 /// `None` enquanto a expressão não vale nada ainda.
 async fn check(s: &Session, sid: &str, expr: &str) -> Result<Option<Value>> {
-    let done = s.cdp.eval(sid, expr).await;
+    // Esperar não é um gesto da pessoa: uma página que acaba de abrir não ganha com isso o direito de abrir janelas.
+    let done = s.cdp.peek_in(sid, None, expr).await;
     Ok(settled(s.cdp.is_closed(), done)?.filter(|v| *v != Value::Null && *v != Value::Bool(false)))
 }
 

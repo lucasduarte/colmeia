@@ -101,6 +101,22 @@ impl Vars {
         SLOT.captures_iter(text).map(|c| key(&c[1])).collect()
     }
 
+    /// Cada `{{…}}` do texto como está escrito, uma vez só.
+    pub fn slots(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for m in SLOT.find_iter(text) {
+            if !out.iter().any(|o| o == m.as_str()) {
+                out.push(m.as_str().into());
+            }
+        }
+        out
+    }
+
+    /// Troca os `{{…}}` que `with` conhece e deixa os outros como estão. O que entrou no lugar de um não é lido de novo.
+    pub fn swap(text: &str, with: impl Fn(&str) -> Option<String>) -> String {
+        SLOT.replace_all(text, |c: &regex::Captures| with(&c[0]).unwrap_or_else(|| c[0].into())).into_owned()
+    }
+
     /// Troca cada `{{…}}` pelo valor. Um nome desconhecido é erro: digitar `{{emial}}` num site
     /// passaria despercebido.
     pub fn fill(&self, text: &str) -> Result<String> {
@@ -250,6 +266,11 @@ fn otp(secret: &str) -> Result<Otp> {
         digits: number("digits", 6, 6..=8)? as u32,
         period: number("period", 30, 1..=3600)?,
     })
+}
+
+/// A chave sozinha, sem o link nem os espaços com que os sites a mostram.
+pub fn otp_key(secret: &str) -> Option<String> {
+    otp(secret).ok().map(|o| o.secret.chars().filter(|c| !c.is_whitespace() && !"-=".contains(*c)).collect())
 }
 
 /// De quantos em quantos segundos o código muda.

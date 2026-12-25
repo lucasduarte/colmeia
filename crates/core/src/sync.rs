@@ -1365,9 +1365,10 @@ async fn land(f: &Session, page: &Page, popup: bool, x: f64, y: f64, ev: &Value)
         }
         let found = async {
             let mut at = f.reach(&page.session_id, selector).await?;
-            let land = |at: &Place| format!("land({}, {}, {}, {})", x - at.x, y - at.y, ev["rx"], ev["ry"]);
+            let land = |at: &Place| { let (x, y) = at.within(x, y); format!("land({x}, {y}, {}, {})", ev["rx"], ev["ry"]) };
             let mut v = f.act(&at, &land(&at)).await?;
-            let moved = v["x"].as_f64().is_some_and(|to| (to - (x - at.x)).abs() > 0.5) || v["y"].as_f64().is_some_and(|to| (to - (y - at.y)).abs() > 0.5);
+            let (same_x, same_y) = at.within(x, y);
+            let moved = v["x"].as_f64().is_some_and(|to| (to - same_x).abs() > 0.5) || v["y"].as_f64().is_some_and(|to| (to - same_y).abs() > 0.5);
             // O quadro inteiro pode estar fora da tela, e mostrá-lo muda o canto dele. No Firefox não se sabe onde
             // o quadro está na página, e a coincidência não prova nada.
             let hidden = at.framed() && (moved || f.cdp.is_firefox());
@@ -1380,7 +1381,7 @@ async fn land(f: &Session, page: &Page, popup: bool, x: f64, y: f64, ev: &Value)
                 at = f.reach(&page.session_id, selector).await?;
                 v = f.act(&at, &land(&at)).await?;
             }
-            anyhow::Ok(v["x"].as_f64().zip(v["y"].as_f64()).map(|(x, y)| (at.mouse, at.x + x, at.y + y)))
+            anyhow::Ok(v["x"].as_f64().zip(v["y"].as_f64()).map(|(x, y)| { let (x, y) = at.out(x, y); (at.mouse, x, y) }))
         };
         let found = found.await.ok().flatten();
         if found.is_some() || !waiting {

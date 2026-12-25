@@ -1651,6 +1651,10 @@ impl App {
                 Report::Data(name, value) => update(&|e| e.data[&name] = value.clone()),
                 Report::Saved => update(&|e| e.saved += 1),
                 Report::Ignored(text) => note(if many { t!("linha {}: {text}", row.number) } else { text }),
+                Report::Did(text) => {
+                    let text = if many { t!("linha {}: {text}", row.number) } else { text };
+                    update(&|e| record(&mut e.did, &text));
+                }
             };
             let mut runner = automation::Runner {
                 session: s.clone(), store: &self.store, vars, dir: &job.dir, output: &job.output,
@@ -2109,6 +2113,18 @@ fn failures(run: &Run) -> Option<String> {
     (!all.is_empty()).then(|| all.join(lang::semicolon()))
 }
 
+/// Quantas ações da IA ficam guardadas, por perfil em cada execução.
+const DID: usize = 500;
+
+/// O que passa do limite não some calado.
+fn record(did: &mut Vec<String>, text: &str) {
+    match did.len() {
+        n if n < DID => did.push(text.into()),
+        DID => did.push(t!("o que veio depois não foi guardado")),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2131,6 +2147,13 @@ mod tests {
         std::fs::write(&fake, b"").unwrap();
         app.store.save_engine(&Engine { id: "x".into(), name: "X".into(), kind: EngineKind::Chromium, path: fake.to_string_lossy().into_owned(), version: "1".into(), origin: "custom".into() }).unwrap();
         app.create_profiles(Profile { engine_id: Some("x".into()), ..base }, count).unwrap().into_iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn a_lista_do_que_a_ia_fez_diz_quando_foi_cortada() {
+        let mut did = vec![];
+        (0..DID + 5).for_each(|i| record(&mut did, &i.to_string()));
+        assert_eq!((did.len(), did[DID - 1].as_str(), did[DID].as_str()), (DID + 1, "499", "o que veio depois não foi guardado"));
     }
 
     #[tokio::test]

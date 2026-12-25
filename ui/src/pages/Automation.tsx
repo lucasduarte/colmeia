@@ -104,6 +104,7 @@ function RunCard({ run, latest }: { run: Run; latest: boolean }) {
             {p.message && <small className="warn wrap">{p.message}</small>}
             {p.saved > 0 && <small>{plural(p.saved, '{n} linha salva na planilha', '{n} linhas salvas na planilha')}</small>}
             {Object.entries(p.data).map(([k, v]) => <small key={k} className="wrap">{k}{colon()}{show(v)}</small>)}
+            {p.did.length > 0 && <details className="log"><summary>{plural(p.did.length, '{n} ação da IA', '{n} ações da IA')}</summary>{p.did.map((l, i) => <small key={i} className="wrap">{l}</small>)}</details>}
             {p.log.length > 0 && <details className="log"><summary>{plural(p.log.length, 'aviso', 'avisos')}</summary>{p.log.map((l, i) => <small key={i} className="wrap">{l}</small>)}</details>}
           </span>
           <span className={p.status === 'error' ? 'warn' : 'dim'}>{standing(p)}</span>
