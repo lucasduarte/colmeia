@@ -19,10 +19,9 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-<p align="center">
-  <a href="docs/media/colmeia-demo.mp4?raw=true"><img src="docs/media/preview.webp" alt="Colmeia in use: profiles, proxies, windows in a grid, the synchronizer, scripts and games" width="860"></a>
-</p>
-<p align="center"><b><a href="docs/media/colmeia-demo.mp4?raw=true">▶ Download the full video</a></b> (8 min 33 s, English captions, no sound, 22 MB)</p>
+https://github.com/user-attachments/assets/236a01c1-0947-49ce-8d0d-f480b65dd23d
+
+<p align="center"><sub>Full tour: 8 min 33 s, English captions, no sound. <a href="docs/media/colmeia-demo.mp4?raw=true">Download it in higher quality</a> (22 MB).</sub></p>
 
 <details>
 <summary><b>Chapters</b></summary>
