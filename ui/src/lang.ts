@@ -33,6 +33,8 @@ export const colon = () => (current === 'fr' ? '\u00a0: ' : current === 'zh' ? '
 export const split = (text: string) => text.split(/[,，、；]/).map((x) => x.trim()).filter(Boolean);
 /** Os erros do núcleo começam em minúscula, porque também entram no meio de outras frases. */
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** Para buscar sem se importar com acentos e maiúsculas. */
+export const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 /** Os dias da semana na ordem da língua; 0 é o domingo. */
 export const week = () => (current === 'pt' || current === 'en' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0]);
 /** "21:00" como a língua escreve. */

@@ -31,6 +31,8 @@ const MODERN: &str = "2026-07-28";
 const VERSIONS: [&str; 4] = [MODERN, "2025-11-25", "2025-06-18", "2025-03-26"];
 pub(crate) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const MAX_TEXT: usize = 20_000;
+/// Quanto de cada campo a lista de elementos traz, em `outline.js`.
+const MAX_VALUE: usize = 100;
 const MAX_ELEMENTS: usize = 150;
 /// Quadros consultados por página; anúncios costumam trazer dezenas.
 const MAX_FRAMES: usize = 12;
@@ -193,6 +195,7 @@ pub(crate) fn names(access: Access) -> Vec<&'static str> {
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase", default)]
 struct Args {
     profile_id: String,
@@ -257,11 +260,7 @@ async fn call(app: &Arc<App>, name: &str, given: &Value) -> Result<Value> {
         "page_elements" => {
             let (s, page) = page(app, &a).await?;
             let mut all = elements(&s, &page.session_id).await?;
-            // Um campo de senha com o texto à mostra não se declara como tal.
-            let password = app.store.profile(id)?.account.password;
-            for e in all["elements"].as_array_mut().into_iter().flatten().filter(|e| !password.is_empty() && e["value"] == password.as_str()) {
-                e["value"] = json!(t!("(senha)"));
-            }
+            hide(&mut all, &app.store.profile(id)?.account.password);
             show(all)
         }
         "screenshot" => {
@@ -394,6 +393,14 @@ async fn elements(s: &Session, sid: &str) -> Result<Value> {
     Ok(json!({"total": total, "elements": list}))
 }
 
+/// Um campo de senha com o texto à mostra não se declara como tal. A lista corta o que é comprido, a senha também.
+fn hide(all: &mut Value, password: &str) {
+    let is_it = |v: &Value| v.as_str().is_some_and(|v| v == password || v.encode_utf16().count() >= MAX_VALUE && password.starts_with(v.trim_end_matches('\u{fffd}')));
+    for e in all["elements"].as_array_mut().into_iter().flatten().filter(|e| !password.is_empty() && is_it(&e["value"])) {
+        e["value"] = json!(t!("(senha)"));
+    }
+}
+
 async fn page(app: &App, a: &Args) -> Result<(Arc<crate::session::Session>, Page)> {
     let s = app.session(&a.profile_id).context(t!("o perfil não está aberto; use open_profile"))?;
     let page = match &a.tab_id {
@@ -430,6 +437,29 @@ async fn act(app: &App, a: &Args, action: Action) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::{app, block, Temp};
+
+    async fn send(app: &Arc<App>, body: &str) -> (u16, Value) {
+        let r = handle(State(app.clone()), HeaderMap::new(), body.to_string().into()).await;
+        let (status, body) = (r.status().as_u16(), axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap());
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+    async fn ask(app: &Arc<App>, method: &str, params: Value) -> Value {
+        send(app, &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string()).await.1
+    }
+    /// O texto que a ferramenta devolveu, ou o do erro que ela deu.
+    async fn tool(app: &Arc<App>, name: &str, args: Value) -> Result<String, String> {
+        let r = ask(app, "tools/call", json!({"name": name, "arguments": args})).await;
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{name}: {r}")).to_string();
+        if r["result"]["isError"] == true { Err(text) } else { Ok(text) }
+    }
+    fn allow(app: &App, access: Access, delete: bool) {
+        app.store.edit_settings(|s| { (s.mcp_access, s.remote_delete) = (access, delete); Ok(()) }).unwrap();
+    }
+    /// O trecho deste arquivo entre dois textos.
+    fn code(from: &str, to: &str) -> &'static str {
+        include_str!("mcp.rs").split_once(from).unwrap().1.split_once(to).unwrap().0
+    }
 
     #[test]
     fn niveis_de_acesso() {
@@ -441,5 +471,151 @@ mod tests {
         let click = TOOLS.iter().find(|t| t.name == "click").unwrap().describe();
         assert_eq!(click["inputSchema"]["required"], json!(["profileId", "selector"]));
         assert_eq!(click["annotations"], json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}));
+    }
+
+    #[test]
+    fn o_nivel_de_acesso_vale_na_chamada_e_nao_so_na_lista() {
+        let (_dir, app) = app();
+        block(async {
+            for (access, delete) in [Access::Read, Access::Write, Access::Full].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+                allow(&app, access, delete);
+                let list = ask(&app, "tools/list", json!({})).await["result"]["tools"].clone();
+                let shown: Vec<&str> = list.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+                assert!(shown.contains(&"list_profiles"), "{list}");
+                for t in &TOOLS {
+                    let refused = tool(&app, t.name, json!({})).await.is_err_and(|e| e.contains("nível de acesso"));
+                    assert_eq!(refused, !shown.contains(&t.name), "{} em {access:?}, apagar {delete}", t.name);
+                }
+            }
+            let all = || app.store.all_profiles().unwrap();
+            allow(&app, Access::Read, true);
+            assert!(tool(&app, "create_profiles", json!({"name": "Loja"})).await.is_err() && all().is_empty());
+            allow(&app, Access::Write, false);
+            assert!(tool(&app, "create_profiles", json!({"name": "Loja"})).await.is_ok() && all().len() == 1);
+            let id = json!({"profileId": all()[0].id});
+            assert!(tool(&app, "trash_profile", id.clone()).await.is_err() && all()[0].deleted_at.is_none());
+
+            // `file:` leria os arquivos do computador, e `javascript:` passaria do nível liberado.
+            let go = async |url: &str| tool(&app, "navigate", json!({"profileId": id["profileId"], "url": url})).await.unwrap_err();
+            for url in ["file:///x", "FILE:///x", "javascript://x%0aalert(1)", "data:text/html,x", "about:blank", "chrome://settings", ""] {
+                assert_eq!(go(url).await, "só endereços http e https", "{url}");
+            }
+            for url in ["http://loja.com", "loja.com"] {
+                assert!(go(url).await.contains("o perfil não está aberto"), "{url}");
+            }
+            allow(&app, Access::Write, true);
+            assert!(tool(&app, "trash_profile", id.clone()).await.is_ok() && all()[0].deleted_at.is_some());
+
+            let (status, broken) = send(&app, "{").await;
+            assert_eq!((status, &broken["error"]["code"]), (400, &json!(-32700)));
+            assert_eq!(ask(&app, "nada", json!({})).await["error"]["code"], -32601);
+            assert_eq!(ask(&app, "tools/call", json!({"name": "nada"})).await["error"]["code"], -32602);
+        });
+    }
+
+    #[test]
+    fn toda_ferramenta_anunciada_funciona_e_le_os_campos_que_promete() {
+        for t in &TOOLS {
+            for (field, kind, _) in t.fields {
+                let field = field.trim_end_matches('?');
+                let value = match *kind { "string" => json!("x"), "boolean" => json!(true), "integer" => json!(7), "strings" => json!(["a", "b"]), other => panic!("tipo novo: {other}") };
+                let given = json!({field: value});
+                let read = if t.name == "list_profiles" { serde_json::from_value(given).map(|f: Filters| json!(f)) } else { serde_json::from_value(given).map(|a: Args| json!(a)) };
+                assert_eq!(read.unwrap()[field], value, "{} não lê {field}", t.name);
+            }
+        }
+        let (_dir, app) = app();
+        allow(&app, Access::Full, true);
+        block(async {
+            for t in &TOOLS {
+                let said = tool(&app, t.name, json!({})).await.unwrap_or_else(|e| e);
+                assert!(!said.contains("desconhecida") && !said.contains("nível de acesso"), "{}: {said}", t.name);
+            }
+        });
+        let arm = regex::Regex::new(r#"(?m)^        "(\w+)" =>"#).unwrap();
+        let mut arms: Vec<&str> = arm.captures_iter(code("async fn call(", "\nfn group(")).map(|c| c.get(1).unwrap().as_str()).collect();
+        let mut names = TOOLS.map(|t| t.name);
+        (arms.sort(), names.sort());
+        assert_eq!(arms, names, "uma ferramenta com código e fora da lista, ou o contrário");
+    }
+
+    #[test]
+    fn o_assistente_so_muda_o_que_pediu() {
+        let (_dir, app) = app();
+        allow(&app, Access::Write, false);
+        block(async {
+            let group = app.save_group(Group { name: "Lojas".into(), ..Default::default() }).unwrap().id;
+            let status = app.store.statuses().unwrap()[0].id.clone();
+            let all = || app.store.all_profiles().unwrap();
+            // O grupo é achado sem ligar para maiúsculas e espaços, e o status de fábrica, em qualquer língua.
+            let made = json!({"name": "Loja", "count": 2, "group": " lojas ", "status": "active", "tags": ["a"], "notes": "n"});
+            tool(&app, "create_profiles", made).await.unwrap();
+            assert!(all().len() == 2 && all().iter().all(|p| p.group_id.as_ref() == Some(&group) && p.status_id.as_ref() == Some(&status) && p.tags == ["a"] && p.notes == "n"), "{:?}", all());
+            for wrong in [json!({"name": "X", "group": "Loja"}), json!({"name": "X", "status": "nada"}), json!({"group": "Lojas"})] {
+                assert!(tool(&app, "create_profiles", wrong.clone()).await.is_err() && all().len() == 2, "{wrong}");
+            }
+            assert_eq!(app.store.groups().unwrap().len(), 1, "um nome errado criou um grupo");
+
+            let id = all()[0].id.clone();
+            let update = async |mut change: Value| {
+                change["profileId"] = json!(id);
+                let done = tool(&app, "update_profile", change).await;
+                (done, app.store.profile(&id).unwrap())
+            };
+            let mut want = app.store.profile(&id).unwrap();
+            let changes: [(Value, fn(&mut Profile)); 7] = [
+                (json!({"notes": "y"}), |p| p.notes = "y".into()),
+                (json!({"favorite": true}), |p| p.favorite = true),
+                (json!({"favorite": false}), |p| p.favorite = false),
+                (json!({"name": "Outra"}), |p| p.name = "Outra".into()),
+                (json!({"tags": []}), |p| p.tags = vec![]),
+                (json!({"group": ""}), |p| p.group_id = None),
+                (json!({"status": ""}), |p| p.status_id = None),
+            ];
+            for (change, apply) in changes {
+                apply(&mut want);
+                let (done, now) = update(change.clone()).await;
+                assert!(done.is_ok() && now == want, "{change}: {done:?}, {now:?}");
+            }
+            let (done, now) = update(json!({"notes": "z", "group": "Nada"})).await;
+            assert!(done.unwrap_err().contains("grupo não encontrado: Nada") && now == want, "{now:?}");
+            assert_eq!(update(json!({})).await.0.unwrap_err(), "nada para mudar");
+        });
+    }
+
+    /// Vinham as mais antigas, e o assistente nunca via a que acabara de pedir.
+    #[test]
+    fn o_assistente_ve_as_execucoes_mais_novas_primeiro() {
+        let dir = Temp::new();
+        for n in 1..=25 {
+            let run = dir.0.join(format!("results/2026-01-{n:02}_09-00-00_r{n:02}"));
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::write(run.join("execucao.json"), json!({"id": format!("r{n:02}"), "scriptName": "R"}).to_string()).unwrap();
+        }
+        let app = App::new(&dir.0).unwrap();
+        let list: Vec<Value> = serde_json::from_str(&block(tool(&app, "list_runs", json!({}))).unwrap()).unwrap();
+        assert_eq!(list.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), (6..=25).rev().map(|n| format!("r{n:02}")).collect::<Vec<_>>());
+    }
+
+    /// Com o botão de mostrar a senha, o campo dela deixa de ser do tipo senha e chegava inteiro ao assistente.
+    #[test]
+    fn a_senha_da_conta_a_mostra_vira_uma_palavra() {
+        let page = || json!({"total": 4, "elements": [{"selector": "#a", "value": "ana"}, {"selector": "#s", "value": "segredo"}, {"selector": "#v", "value": ""}, {"selector": "#b"}]});
+        let mut all = page();
+        hide(&mut all, "");
+        assert_eq!(all, page(), "uma conta sem senha não esconde nada");
+        hide(&mut all, "segredo");
+        let mut want = page();
+        want["elements"][1]["value"] = json!("(senha)");
+        assert_eq!(all, want);
+        assert!(code("\"page_elements\" => {", "\"screenshot\" => {").contains("hide(&mut all"), "a lista sai sem passar por aqui");
+        // A página corta o valor, e o começo de uma senha comprida ainda é a senha. O corte pode partir um emoji ao meio.
+        assert!(include_str!("outline.js").contains(&format!("e.value.slice(0, {MAX_VALUE})")));
+        let long = "é".repeat(MAX_VALUE - 1) + "🐝fim";
+        for (value, hidden) in [("é".repeat(MAX_VALUE - 1) + "\u{fffd}", true), ("é".repeat(MAX_VALUE), false), ("é".repeat(5), false)] {
+            let mut all = json!({"elements": [{"value": value}]});
+            hide(&mut all, &long);
+            assert_eq!(all["elements"][0]["value"] == "(senha)", hidden, "{value}");
+        }
     }
 }

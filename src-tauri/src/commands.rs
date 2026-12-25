@@ -176,9 +176,7 @@ async fn open_profiles(
     app: Core<'_>, ids: Vec<String>, arrange: Option<layout::Arrange>, accept_country: bool, headless: bool, light: bool, password: Option<String>, kit: Option<String>,
 ) -> Res<Vec<Outcome>> {
     let with = OpenWith { accept_country, headless, light, password, bounds: None };
-    if !headless && !light {
-        app.bring_back(&ids).await.map_err(text)?;
-    }
+    app.reveal_for(&ids, &with).await.map_err(text)?;
     match kit {
         Some(kit) => app.open_kit(&kit, &ids, with).await,
         None => app.open_many(&ids, arrange, with).await,

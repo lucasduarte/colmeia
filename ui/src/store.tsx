@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { capital, lang, plural, t } from './lang';
-import { answered, ask, keptToasts, progress, settle, swaps, type Grid, type Link, type OpenOptions, type Question, type Toast } from './pending';
+import { capital, lang, t } from './lang';
+import { answered, ask, keptToasts, problem, progress, pushed, readUntil, settle, sorted, swaps, type Grid, type Link, type OpenOptions, type Question, type Toast } from './pending';
 import type { Data, Extension, Outcome, Recording, Run, Sessions, Settings } from './types';
 import { useFront } from './ui';
 
@@ -68,16 +68,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
   const notify = useCallback((ok: boolean, said: string, { stay = false, answer = false } = {}) => {
     const id = nextToast.current++, text = ok ? said : capital(said);
-    // Um aviso de sucesso substitui o anterior; erros se acumulam até serem lidos.
-    setToasts((t) => [...t.filter((x) => (!x.ok || x.stay) && x.text !== text).slice(-3), { id, ok, text, stay, answer }]);
+    setToasts((t) => pushed(t, { id, ok, text, stay, answer }));
     // Erros ficam até serem fechados; o usuário pode estar olhando para outra janela.
     if (ok && !stay) setTimeout(() => dismiss(id), 5000);
   }, [dismiss]);
 
   const attempt = useCallback(async (work: () => Promise<unknown>, success?: string) => {
-    // Quem tenta de novo já leu os erros que estavam na tela.
     const read = nextToast.current;
-    const clear = () => setToasts((t) => t.filter((x) => !x.answer || x.id >= read));
+    const clear = () => setToasts((t) => readUntil(t, read));
     try {
       await work();
       clear();
@@ -107,19 +105,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await attempt(async () => {
       const all = await call<Outcome[]>('open_profiles', { ids, arrange: arrange ?? null, acceptCountry: false, headless: false, light: false, password: null, kit: null, ...options })
         .catch(async (e) => { await regrid(before, ids, []); throw e; });
-      const [waiting, done] = [all.filter((o) => o.countryChanged || o.locked), all.filter((o) => !o.countryChanged && !o.locked)];
-      const grid = before ?? (arrange && waiting.length ? { ids, arrange, waiting: new Set(waiting.map((o) => o.profileId)), late: false } : undefined);
-      for (const kind of ['country', 'password'] as const) {
-        const theirs = waiting.filter((o) => o.locked === (kind === 'password')).map((o) => o.profileId);
-        if (theirs.length) enqueue({ kind, ids: theirs, options, grid });
-      }
+      const { done, ...asked } = sorted(all), waiting = [...asked.country, ...asked.password];
+      const grid = before ?? (arrange && waiting.length ? { ids, arrange, waiting: new Set(waiting), late: false } : undefined);
+      for (const kind of ['country', 'password'] as const) if (asked[kind].length) enqueue({ kind, ids: asked[kind], options, grid });
       if (before) await regrid(before, done.map((o) => o.profileId), done.filter((o) => o.ok).map((o) => o.profileId));
-      const failed = done.filter((o) => !o.ok && !o.gaveUp);
-      if (failed.length === 1) throw failed[0].error;
-      if (failed.length > 1) {
-        const reasons = [...new Set(failed.map((f) => f.error))];
-        throw plural(failed.length, '{n} perfil não abriu. {reasons}', '{n} perfis não abriram. {reasons}', { reasons: `${reasons.slice(0, 3).join(' · ')}${reasons.length > 3 ? ' …' : ''}` });
-      }
+      const why = problem(done);
+      if (why !== null) throw why;
     });
     setAsking((n) => n - 1);
   }, [attempt, regrid, enqueue]);

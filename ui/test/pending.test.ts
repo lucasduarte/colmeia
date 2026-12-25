@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answered, ask, going, keptToasts, lostEngine, progress, settle, swaps, type Grid, type Question } from '../src/pending.ts';
+import { answered, ask, calm, closesOnEscape, going, keptToasts, lostEngine, nextLink, problem, progress, pushed, readUntil, settle, sorted, swaps, type Grid, type Question, type Toast } from '../src/pending.ts';
+import type { Outcome } from '../src/types.ts';
 
 const arrange = { mode: 'grid' as const, monitors: [], columns: 0, gap: 6 };
 const question = (key: number, ids: string[], more: Partial<Question> = {}): Question => ({ key, kind: 'country', ids, options: {}, ...more });
@@ -70,4 +71,46 @@ test('se a língua não pegar, a tela não recarrega sem parar', () => {
   assert.equal(swaps(session, 'pt', 'pt', []), false);
   assert.deepEqual([swaps(session, 'pt', 'en', []), swaps(session, 'pt', 'en', [])], [true, false]);
   assert.deepEqual([swaps(session, 'en', 'pt', []), swaps(session, 'pt', 'en', [])], [true, true], 'ir e voltar são trocas diferentes');
+});
+
+const outcome = (profileId: string, more: Partial<Outcome> = {}): Outcome => ({ profileId, ok: false, error: '', countryChanged: false, locked: false, gaveUp: false, ...more });
+
+test('cada perfil que não abriu vira a pergunta certa ou um erro, e desistir não é erro', () => {
+  const { country, password, done } = sorted([outcome('a', { ok: true }), outcome('b', { countryChanged: true, error: 'país' }), outcome('c', { locked: true, error: 'senha' }), outcome('d', { locked: true, countryChanged: true }), outcome('e', { gaveUp: true, error: 'a abertura foi cancelada' })]);
+  assert.deepEqual([country, password, done.map((o) => o.profileId)], [['b'], ['c', 'd'], ['a', 'e']], 'cada um num lugar só');
+  const said = (...errors: string[]) => problem([outcome('a', { ok: true }), outcome('z', { gaveUp: true, error: 'desistiu' }), ...errors.map((error, i) => outcome(`${i}`, { error }))]);
+  assert.deepEqual([problem([]), said(), said('sem rede')], [null, null, 'sem rede']);
+  assert.equal(said('sem rede', 'sem rede', 'sem disco'), '3 perfis não abriram. sem rede · sem disco');
+  assert.equal(said('a', 'b', 'c', 'a', 'd'), '5 perfis não abriram. a · b · c …');
+});
+
+// Outra pergunta entrava no lugar da que estava na tela: o clique respondia por outro perfil, e o segundo de um duplo, à seguinte.
+test('a pergunta que está na tela não é trocada por outra que chega depois', () => {
+  assert.equal(nextLink(null, ['1'], false), '1');
+  assert.deepEqual([nextLink('1', ['1', '2'], false), nextLink('1', ['2', '1'], false), nextLink('1', ['2', '1'], true)], ['1', '1', '1']);
+  assert.deepEqual([nextLink('1', ['2', '3'], false), nextLink('1', [], false)], ['2', null], 'respondida, vem a próxima');
+  assert.equal(nextLink('1', ['2'], true), null, 'a pergunta de quem não abriu vem antes de outro link');
+  assert.deepEqual([calm(1000, 1000), calm(1000, 1499), calm(1000, 1501)], [false, false, true]);
+});
+
+const toast = (id: number, ok: boolean, text: string, more: Partial<Toast> = {}): Toast => ({ id, ok, text, ...more });
+
+// Um aviso de sucesso apagava um erro que a pessoa ainda não tinha lido.
+test('um sucesso não apaga um erro por ler, e tentar de novo só limpa a resposta anterior', () => {
+  const shown = (...toasts: Toast[]) => toasts.reduce(pushed, []).map((x) => x.id);
+  assert.deepEqual(shown(toast(1, false, 'Não abriu'), toast(2, true, 'Salvo')), [1, 2]);
+  assert.deepEqual(shown(toast(1, true, 'Salvo'), toast(2, true, 'Apagado')), [2]);
+  assert.deepEqual(shown(toast(1, true, 'Lembrete', { stay: true }), toast(2, true, 'Apagado')), [1, 2]);
+  assert.deepEqual(shown(toast(1, false, 'Não abriu'), toast(2, false, 'Sem rede'), toast(3, false, 'Não abriu')), [2, 3]);
+  assert.deepEqual(shown(...[1, 2, 3, 4, 5, 6].map((id) => toast(id, false, `erro ${id}`))), [3, 4, 5, 6]);
+  // 1 e 4 vieram de outra coisa; 5 chegou depois de a pessoa tentar de novo.
+  const waiting = [toast(1, false, 'a'), toast(2, false, 'b', { answer: true }), toast(3, true, 'c', { stay: true }), toast(4, false, 'd'), toast(5, false, 'e', { answer: true })];
+  assert.deepEqual(readUntil(waiting, 5).map((x) => x.id), [1, 3, 4, 5]);
+});
+
+// Esc fechava todos os diálogos abertos, ou o de trás, e perdia o que se digitava.
+test('só o diálogo da frente responde ao Esc', () => {
+  const closes = (more = {}, front = true, search = '') => closesOnEscape({ key: 'Escape', isComposing: false, defaultPrevented: false, ...more }, front, search);
+  assert.equal(closes(), true);
+  assert.deepEqual([closes({}, false), closes({ isComposing: true }), closes({ defaultPrevented: true }), closes({}, true, 'ana'), closes({ key: 'Enter' })], Array(5).fill(false));
 });

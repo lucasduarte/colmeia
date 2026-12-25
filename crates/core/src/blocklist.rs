@@ -108,6 +108,7 @@ fn save(dir: &Path, level: BlockLevel, text: &str) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     #[test]
     fn dominios_subdominios_e_excecoes() {
@@ -117,5 +118,19 @@ mod tests {
         assert_eq!(b.len(), 4);
         assert!(["anuncios.com", "a.b.Anuncios.com", "rastro.net", "x.rastro.net.", "hosts.com", "bloq.io"].iter().all(|h| b.blocks(h)));
         assert!(!["ok.anuncios.com", "x.ok.anuncios.com", "meusanuncios.com", "com", "meio.io", "127.0.0.1", "globo.com", "uol.com.br", "a.b"].iter().any(|h| b.blocks(h)));
+    }
+
+    #[test]
+    fn lista_ruim_nao_substitui_a_boa() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("lista.txt");
+        let bring = |text: &str| { fs::write(&from, text).unwrap(); import(&dir, &from) };
+        assert_eq!(bring("anuncios.com\nrastro.net\n").unwrap(), 2);
+        assert!(bring("isto não é uma lista\n").unwrap_err().to_string().contains("nenhum domínio reconhecido"));
+        let kept = load(&dir, &Settings { block_level: BlockLevel::Custom, ..Default::default() }).unwrap();
+        assert!(kept.len() == 2 && kept.blocks("www.anuncios.com"), "a lista boa se perdeu");
+        assert_eq!(fs::read_dir(dir.join("blocklists")).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["propria.txt"]);
     }
 }

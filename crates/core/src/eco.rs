@@ -166,3 +166,55 @@ pub fn save_power(pids: &[u32], on: bool) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::fake;
+    use std::time::Instant;
+
+    /// O limite era dado por posto antes da resposta, e uma aba travada ficava com o de antes para sempre. Uma por vez, ela segurava as
+    /// outras.
+    #[tokio::test]
+    async fn aba_travada_nao_segura_as_outras_e_recebe_o_limite_depois() {
+        let (mut browser, cdp, _events) = fake::open(|_| None).await;
+        let (eco, mut scripts, mut next) = (Eco::default(), HashSet::new(), 0);
+        eco.track("a", "", false, 0, None).await;
+        eco.track("b", "", false, 0, None).await;
+        for (limit, stuck, wanted) in [(30, "a", "a b"), (30, "", "a"), (30, "", ""), (10, "a", "a b"), (10, "", "a"), (10, "", "nova"), (0, "", "a b nova"), (0, "", "")] {
+            if wanted == "nova" {
+                eco.track("nova", "", false, 0, None).await;
+            }
+            let wanted: Vec<&str> = wanted.split_whitespace().collect();
+            let answers = async {
+                // Só responde com todos os pedidos na mão. Um depois do outro, o segundo só sairia quando o primeiro desistisse, em 2 s.
+                let (started, mut asked) = (Instant::now(), vec![]);
+                for _ in &wanted {
+                    asked.push(browser.next().await);
+                }
+                assert!(started.elapsed() < Duration::from_secs(2), "uma aba esperou pela outra");
+                asked.sort_by_key(|a| a["sessionId"].to_string());
+                assert_eq!(asked.iter().map(|a| a["sessionId"].as_str().unwrap()).collect::<Vec<_>>(), wanted, "limite {limit}");
+                for ask in asked {
+                    assert_eq!(ask["params"]["source"], eco.source(limit));
+                    if ask["sessionId"] == stuck {
+                        // Aqui ela recusa na hora, para o teste não esperar os 2 s.
+                        browser.refuse(&ask, "travada");
+                    } else {
+                        next += 1;
+                        scripts.insert(next.to_string());
+                        browser.answer(&ask, json!({"identifier": next.to_string()}));
+                    }
+                }
+            };
+            tokio::join!(eco.apply(&cdp, |_| (limit, String::new())), answers);
+            for ask in browser.so_far(&cdp).await {
+                assert_eq!(ask["method"], "Page.removeScriptToEvaluateOnNewDocument", "ninguém mais recebe o limite {limit}: {ask}");
+                assert!(scripts.remove(ask["params"]["identifier"].as_str().unwrap()), "{ask}");
+            }
+            let on = eco.spots.lock().await.iter().filter(|s| s.script.is_some()).count();
+            assert_eq!(scripts.len(), on, "o script de antes ficou, com o limite {limit}");
+        }
+        assert!(scripts.is_empty(), "sem limite, a página volta ao que era");
+    }
+}

@@ -1,7 +1,7 @@
 //! Janelas fora da vista: somem da tela e da barra de tarefas, e só o app as traz de volta. Todas de uma vez, e aí
 //! também sem som, ou perfil por perfil.
 
-use crate::{app::App, layout, model::now, session::{Job, Session}};
+use crate::{app::{App, OpenWith}, layout, model::now, session::{Job, Session}};
 use anyhow::Result;
 use serde_json::json;
 use std::{sync::{atomic::Ordering::Relaxed, Arc}, time::Duration};
@@ -70,6 +70,11 @@ impl App {
         self.hide_all(false).await
     }
 
+    /// Antes de abrir: sem janela ou no motor leve não há o que mostrar, e o que está escondido continua assim.
+    pub async fn reveal_for(&self, ids: &[String], with: &OpenWith) -> Result<()> {
+        if with.headless || with.light { Ok(()) } else { self.bring_back(ids).await }
+    }
+
     async fn apply_hidden(&self) {
         self.hide_windows();
         let back: Vec<Concealed> = {
@@ -122,14 +127,15 @@ impl App {
 mod tests {
     use super::*;
 
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[tokio::test]
     async fn minimizar_nao_devolve_o_que_estava_escondido() {
-        struct Temp(std::path::PathBuf);
-        impl Drop for Temp {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let dir = Temp(std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id())));
         let app = App::new(&dir.0).unwrap();
         app.hide_all(true).await.unwrap();
@@ -137,5 +143,19 @@ mod tests {
         assert!(app.is_hidden(), "minimizar devolveu as janelas e o som");
         app.windows(&[], "focus").await.unwrap();
         assert!(!app.is_hidden(), "mostrar deixou tudo escondido");
+    }
+
+    /// Abrir assim punha na tela, e com som, tudo o que a pessoa tinha escondido.
+    #[tokio::test]
+    async fn abrir_sem_janela_nao_mostra_o_que_esta_escondido() {
+        let dir = Temp(std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id())));
+        let app = App::new(&dir.0).unwrap();
+        app.hide_all(true).await.unwrap();
+        for (headless, light) in [(true, false), (false, true), (true, true)] {
+            app.reveal_for(&["p1".into()], &OpenWith { headless, light, ..Default::default() }).await.unwrap();
+            assert!(app.is_hidden(), "sem janela: {headless}; motor leve: {light}");
+        }
+        app.reveal_for(&["p1".into()], &OpenWith::default()).await.unwrap();
+        assert!(!app.is_hidden(), "a janela que a pessoa abriu ficaria escondida");
     }
 }

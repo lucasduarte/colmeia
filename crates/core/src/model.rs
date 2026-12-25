@@ -808,6 +808,35 @@ pub struct AppEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    /// Se tudo que está em `text` continua em `got`, onde podem aparecer campos novos.
+    fn kept(text: &Value, got: &Value) -> bool {
+        match (text, got) {
+            (Value::Object(a), Value::Object(b)) => a.iter().all(|(k, v)| b.get(k).is_some_and(|x| kept(v, x))),
+            (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| kept(x, y)),
+            (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+            _ => text == got,
+        }
+    }
+    fn same<T: DeserializeOwned + Serialize>(text: &Value) -> T {
+        let read: T = serde_json::from_value(text.clone()).unwrap_or_else(|e| panic!("não abre mais: {text}: {e}"));
+        assert!(kept(text, &json!(read)), "perdeu algo: {text} virou {}", json!(read));
+        read
+    }
+    /// Os nomes que o tipo aceita, tirados do erro que ele dá: um novo aparece aqui sozinho.
+    fn names<T: DeserializeOwned>(wrong: Value) -> Vec<String> {
+        let text = serde_json::from_value::<T>(wrong).err().unwrap().to_string();
+        let mut all: Vec<String> = text.split('`').skip(3).step_by(2).map(String::from).collect();
+        all.sort();
+        all
+    }
+    fn sorted<'a>(all: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut all: Vec<String> = all.into_iter().map(String::from).collect();
+        all.sort();
+        all
+    }
 
     /// Quem já usava o app também passa a fechar para a bandeja, sem perder os outros ajustes.
     #[test]
@@ -816,5 +845,79 @@ mod tests {
         assert!(s.close_to_tray && !s.tray_told && s.window_gap == 21);
         let off: Settings = serde_json::from_str(r#"{"closeToTray": false}"#).unwrap();
         assert!(!off.close_to_tray);
+    }
+
+    /// Os textos são os que versões anteriores gravaram, e ficam escritos à mão: não os corrija para o teste passar. Um campo novo
+    /// precisa de `#[serde(default)]`, e uma ação nova, de um exemplo.
+    #[test]
+    fn roteiros_salvos_por_versoes_anteriores_continuam_abrindo() {
+        let (inner, exists) = (json!([{"type": "press", "key": "Enter"}]), json!({"test": "exists", "selector": "a"}));
+        // O que cada uma tem desde sempre, e o que se pode acrescentar.
+        let actions = [
+            (json!({"type": "goto", "url": "loja.com"}), json!({})),
+            (json!({"type": "openTab", "url": "loja.com"}), json!({})),
+            (json!({"type": "switchTab", "target": "#2"}), json!({})),
+            (json!({"type": "closeTab"}), json!({"target": "#p1"})),
+            (json!({"type": "waitFor", "selector": "a"}), json!({"timeoutMs": 700})),
+            (json!({"type": "wait", "minMs": 1, "maxMs": 2}), json!({})),
+            (json!({"type": "scroll", "y": 600}), json!({})),
+            (json!({"type": "screenshot"}), json!({})),
+            (json!({"type": "click", "selector": "a"}), json!({})),
+            (json!({"type": "hover", "selector": "a"}), json!({})),
+            (json!({"type": "type", "selector": "a", "text": "{{senha}}"}), json!({"clear": true, "delayMs": 90})),
+            (json!({"type": "select", "selector": "a", "value": "b"}), json!({})),
+            (json!({"type": "press", "key": "Enter"}), json!({})),
+            (json!({"type": "upload", "selector": "a", "path": "C:\\a.png"}), json!({})),
+            (json!({"type": "extract", "selector": "a", "name": "n"}), json!({"attribute": "href", "pattern": "x", "all": true})),
+            (json!({"type": "setVar", "name": "n", "value": "v"}), json!({})),
+            (json!({"type": "totp", "secret": "{{chave2fa}}", "name": "n"}), json!({})),
+            (json!({"type": "saveRow", "file": "f", "columns": "A = 1"}), json!({})),
+            (json!({"type": "eval", "code": "return 1"}), json!({"name": "n"})),
+            (json!({"type": "if", "condition": exists}), json!({"steps": inner, "otherwise": inner})),
+            (json!({"type": "repeat", "times": "3"}), json!({"steps": inner})),
+            (json!({"type": "while", "condition": exists, "max": 5}), json!({"steps": inner})),
+            (json!({"type": "forElements", "selector": "a"}), json!({"steps": inner})),
+            (json!({"type": "forItems", "list": "l"}), json!({"steps": inner})),
+            (json!({"type": "break"}), json!({})),
+            (json!({"type": "continue"}), json!({})),
+            (json!({"type": "runScript", "scriptId": "s"}), json!({})),
+            (json!({"type": "stop"}), json!({"error": true, "message": "m"})),
+        ];
+        assert_eq!(sorted(actions.iter().map(|(a, _)| a["type"].as_str().unwrap())), names::<Action>(json!({"type": "?"})));
+        let full: Vec<Value> = actions.iter().map(|(least, more)| {
+            same::<Step>(least);
+            let mut all = least.clone();
+            all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            all["optional"] = json!(true);
+            all
+        }).collect();
+        let script: Script = same(&json!({"id": "r", "name": "R", "steps": full, "limitMinutes": 9, "updatedAt": "2026-01-01T00:00:00Z"}));
+        assert!(script.steps.len() == 28 && script.steps.iter().all(|s| s.optional));
+        assert_eq!(same::<Action>(&actions[4].0), Action::WaitFor { selector: "a".into(), timeout_ms: 15_000 });
+
+        let ops = ["equals", "differs", "contains", "lacks", "greater", "less", "empty", "filled", "matches"];
+        assert_eq!(sorted(ops), names::<Compare>(json!("?")));
+        for op in ops {
+            same::<Condition>(&json!({"test": "compare", "left": "a", "op": op}));
+            same::<Condition>(&json!({"test": "compare", "left": "a", "op": op, "right": "b"}));
+        }
+        let tests = [exists, json!({"test": "missing", "selector": "a"})];
+        tests.iter().for_each(|c| { same::<Condition>(c); });
+        assert_eq!(names::<Condition>(json!({"test": "?"})), ["compare", "exists", "missing"]);
+
+        let whens = [json!({"type": "once", "at": "2026-12-31T09:00"}), json!({"type": "daily", "time": "09:00"}), json!({"type": "monthly", "day": 31, "time": "09:00"}), json!({"type": "every", "minutes": 30})];
+        for when in &whens {
+            same::<Schedule>(&json!({"id": "a", "scriptId": "r", "when": when}));
+        }
+        same::<When>(&json!({"type": "daily", "time": "09:00", "days": [1, 3]}));
+        assert_eq!(sorted(whens.iter().map(|w| w["type"].as_str().unwrap())), names::<When>(json!({"type": "?"})));
+    }
+
+    /// Já esteve na faixa que o Windows reserva para o Hyper-V e o WSL, e em alguns computadores a API não subia.
+    #[test]
+    fn a_porta_padrao_fica_fora_das_que_o_windows_reserva() {
+        let port = Settings::default().api_port;
+        assert!((1024..49152).contains(&port), "{port}");
+        assert!(!(20_000..35_000).contains(&port), "{port} pode ser sorteada para um navegador, em session::free_port");
     }
 }

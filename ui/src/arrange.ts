@@ -8,3 +8,6 @@ export function gridColumns(n: number, columns: number, area: { w: number; h: nu
   }
   return best.cols;
 }
+
+/** A janela principal: a que já comanda; senão a escolhida, se continua na lista; senão a primeira que está à vista. */
+export const leader = ({ syncing, chosen, ids, onScreen }: { syncing?: string; chosen: string; ids: string[]; onScreen: string[] }) => syncing ?? (ids.includes(chosen) ? chosen : (onScreen[0] ?? ids[0]));

@@ -287,6 +287,7 @@ fn clear(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     fn key_left(dir: &Path) -> Option<Key> {
         match left_open(dir).unwrap() {
@@ -297,7 +298,8 @@ mod tests {
 
     #[test]
     fn abertura_cortada_no_meio_nao_deixa_nada_decifrado() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let half = dir.join(OPENING).join("data-brave/Default");
         let key = Key::new().unwrap();
         for finish in [scrub as fn(&Path) -> Result<()>, wipe] {
@@ -309,12 +311,12 @@ mod tests {
         fs::create_dir_all(&half).unwrap();
         seal(&dir, &key).unwrap();
         assert!(!dir.join(OPENING).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn cifra_abre_e_se_recupera_de_uma_queda() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let put = |rel: &str, text: &str| {
             let p = dir.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -372,12 +374,12 @@ mod tests {
         remove(&dir, &again).unwrap(); // um perfil que nunca abriu não tem o que decifrar
         assert!(names().is_empty());
         assert!(open(&dir, &Key::new().unwrap()).is_ok(), "sem arquivo cifrado não há o que conferir");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn so_vale_o_que_ja_chegou_ao_disco() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let key = Key::new().unwrap();
         fs::create_dir_all(dir.join("data-brave/Default")).unwrap();
         // O bastante para mais de uma fila.
@@ -398,12 +400,12 @@ mod tests {
         // O disco recusou: continua valendo o arquivo cifrado, e nada fica à vista.
         assert!(open_with(&dir, &key, |_| bail!("disco cheio")).is_err());
         assert!(key_left(&dir).is_none() && loose(&dir).unwrap().is_empty() && !dir.join(OPENING).exists() && sealed_file(&dir).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn chave_de_outro_windows_devolve_a_vez_ao_arquivo_cifrado() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", crate::model::new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let (key, file) = (Key::new().unwrap(), dir.join("data-brave/Default/Cookies"));
         let read = || fs::read_to_string(&file).unwrap();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -429,7 +431,6 @@ mod tests {
         seal(&dir, &key).unwrap();
         open(&dir, &key).unwrap();
         assert_eq!(read(), "do fechamento");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// O antivírus tirou um arquivo logo depois de gravado: os outros voltam. Se a pasta toda sumiu, foi o disco.
@@ -443,5 +444,26 @@ mod tests {
         assert!(flush(std::slice::from_ref(&stays)).is_ok() && flush(&[stays, gone.clone()]).unwrap_err().to_string().contains("some"));
         fs::remove_dir_all(&dir).unwrap();
         assert!(flush_left(&[gone]).is_err());
+    }
+
+    /// Fora do pacote, ele era apagado junto com os outros, e o login se perdia.
+    #[test]
+    fn arquivo_que_nao_deu_para_ler_nao_e_apagado_ao_cifrar() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let (key, file, other) = (Key::new().unwrap(), dir.join("data-brave/Default/Cookies"), dir.join("data-brave/Default/History"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "segredo").unwrap();
+        fs::write(&other, "visitas").unwrap();
+        trust_loose(&dir, &key).unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&file).unwrap();
+        let refused = seal(&dir, &key).unwrap_err();
+        assert!(!sealed_file(&dir).exists() && !dir.join("sealed.part").exists() && key_left(&dir).is_some() && other.exists(), "valeria o pacote sem o login");
+        assert!(refused.to_string().contains("não puderam ser lidos"), "{refused:#}");
+        drop(held);
+        seal(&dir, &key).unwrap();
+        assert!(!file.exists());
+        open(&dir, &key).unwrap();
+        assert_eq!([&file, &other].map(|f| fs::read_to_string(f).unwrap()), ["segredo", "visitas"]);
     }
 }

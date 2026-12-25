@@ -74,6 +74,8 @@ that nobody finds out the hard way.
   the others.
 - Left out: the three-dot menu, the account, the bookmarks, the tab strip and, in Firefox, everything except back, forward
   and reload.
+- **Going back or forward with the keyboard** is repeated only when it leads to another address you typed. To take every
+  window back, use the browser's buttons or the page's right-click menu.
 - A tab opened by a link and closed in the main window closes by itself in the others in about 10 seconds. If it is a
   separate window, such as a login one, it stays, the app says so, and **Match tabs** closes it.
 

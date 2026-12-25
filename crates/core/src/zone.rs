@@ -305,4 +305,38 @@ mod tests {
         assert_eq!(near("quadro da loja"), ["loja", "aberta por ela", "outra da loja"]);
         assert!(["vazia", "banco", "worker da loja"].iter().all(|one| near(one).is_empty()));
     }
+
+    /// O fuso é de quem o pediu primeiro no processo. Com a aba que sai largando-o por último, as outras mostravam por um instante o do
+    /// computador.
+    #[tokio::test]
+    async fn o_fuso_passa_adiante_antes_de_a_aba_sair() {
+        let (mut browser, cdp, _events) = crate::cdp::fake::open(|_| None).await;
+        let zone = Zone::new(cdp.clone(), Some("Asia/Tokyo".into()));
+        let page = |id: &str, url: &str, opener: Option<&str>| zone.arrived(id, "", &json!({"type": "page", "targetId": id, "url": url, "openerId": opener, "canAccessOpener": opener.is_some()}));
+        page("a", "https://loja.com/", None);
+        page("b", "https://loja.com/b", Some("a"));
+        page("b2", "https://www.loja.com/c", Some("a"));
+        page("outra", "https://jornal.com/", None);
+        zone.arrived("quadro", "outra", &json!({"type": "iframe", "targetId": "quadro", "url": "https://loja.com/anuncio"}));
+        zone.arrived("worker", "", &json!({"type": "service_worker", "targetId": "worker", "url": "https://loja.com/sw.js"}));
+        let mut asked = async || browser.so_far(&cdp).await.iter().map(|a| format!("{}={}", a["sessionId"].as_str().unwrap(), a["params"]["timezoneId"].as_str().unwrap())).collect::<Vec<_>>();
+        let order = || ["a", "b", "b2", "outra"].map(String::from).to_vec();
+
+        // Uma página acabou de chegar, e é quando os sites leem o fuso.
+        zone.used(order());
+        assert_eq!(asked().await, Vec::<String>::new());
+        zone.places.lock().unwrap().iter_mut().for_each(|p| p.since -= CALM * 2);
+        // Larga, os outros pegam, das que duram mais e estão paradas há mais tempo para as que menos, e ela volta a pedir.
+        let handed = ["a=", "b2=Asia/Tokyo", "b=Asia/Tokyo", "quadro=Asia/Tokyo", "a=Asia/Tokyo"];
+        zone.used(order());
+        assert_eq!(asked().await, handed);
+        zone.used(order());
+        assert_eq!(asked().await, Vec::<String>::new(), "a da frente já não é dona de nada");
+
+        zone.pass("a");
+        assert_eq!(asked().await, handed);
+        // "a" ainda atende por um tempo: receber de volta o fuso desfaria tudo quando saísse.
+        zone.pass("b");
+        assert_eq!(asked().await, ["b=", "b2=Asia/Tokyo", "quadro=Asia/Tokyo", "b=Asia/Tokyo"]);
+    }
 }

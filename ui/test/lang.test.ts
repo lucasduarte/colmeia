@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { capital, clock, LANGS, list, plural, setLang, split, t, week, type Lang, type Words } from '../src/lang.ts';
+import { capital, clock, colon, gap, LANGS, list, plural, sentences, setLang, split, t, week, type Lang, type Words } from '../src/lang.ts';
 import { nameOf } from '../src/steps.ts';
-import { keysOf, sources } from './keys.ts';
+import { keysOf, read, sources } from './keys.ts';
 
 const wanted = new Set<string>();
 
@@ -83,4 +83,39 @@ test('a semana e a hora seguem a língua', () => {
 
 test('o erro que vira aviso começa com maiúscula', () => {
   assert.deepEqual(['é preciso escolher', 'файл не найден', '3 perfis', ''].map(capital), ['É preciso escolher', 'Файл не найден', '3 perfis', '']);
+});
+
+// Um texto escolhido ao carregar o arquivo ficava em português, porque a tela carregava antes de a língua ser escolhida.
+test('nada do app carrega antes de a língua ser escolhida', () => {
+  const files = new Map(sources().map((x) => [x.file, x.code])), main = files.get('main.tsx')!;
+  /** Os arquivos do app que este carrega junto com ele. */
+  const loaded = (file: string) => [...files.get(file)!.matchAll(/^(?:import|export)\s+(?!type\b)(?:[^'";]*?\sfrom\s+)?'(\.[^']+)'/gm)].map((m) => new URL(m[1], `file:///${file}`).pathname.slice(1)).filter((x) => !/\.(css|png)$/.test(x))
+    .map((x) => (/^(lang(\.ts)?|rich)$/.test(x) ? 'lang.ts' : [x, `${x}.ts`, `${x}.tsx`].find((y) => files.has(y)) ?? assert.fail(`${file} carrega ${x}, que este teste não achou`)));
+  const early = new Set(loaded('main.tsx'));
+  for (const file of early) if (file !== 'lang.ts') loaded(file).forEach((x) => early.add(x));
+  assert.ok(early.has('lang.ts'));
+  assert.deepEqual([...early].filter((x) => x !== 'lang.ts' && loaded(x).includes('lang.ts')), [], 'usam a língua antes da hora');
+  const chosen = main.indexOf('setLang(chosen, await');
+  assert.ok(chosen > 0);
+  for (const part of ["import('./App')", "import('./store')"]) assert.ok(main.indexOf(part) > chosen, `${part} vem depois da língua`);
+  assert.ok(loaded('App.tsx').includes('lang.ts') && loaded('store.tsx').includes('pending.ts'));
+});
+
+// As frases juntas saíam com a pontuação do português no chinês e no francês.
+test('a pontuação entre as frases segue a língua', () => {
+  const rust = read('crates/core/src/lang.rs');
+  /** O que uma função do núcleo devolve nesta língua. */
+  const core = (name: string, id: string) => {
+    const body = new RegExp(`pub fn ${name}\\b[\\s\\S]*?\\n\\}`).exec(rust)![0], lang = id[0].toUpperCase() + id.slice(1);
+    const own = new RegExp(`Lang::${lang}(?: =>| \\{)\\s*"([^"]*)"`).exec(body), rest = /(?:_ =>|else \{)\s*"([^"]*)"/.exec(body)!;
+    return (own ?? rest)[1].replace(/\\u\{(\w+)\}/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+  };
+  for (const id of Object.keys(LANGS) as Lang[]) {
+    setLang(id);
+    const zh = id === 'zh';
+    assert.deepEqual([colon(), list(['a', 'b']), gap()], [zh ? '：' : id === 'fr' ? '\u00a0: ' : ': ', zh ? 'a、b' : 'a, b', zh ? '' : ' '], id);
+    assert.deepEqual([colon(), list(['', '']), gap()], [core('colon', id), core('list', id), core('stop', id).slice(1)], `${id} no núcleo`);
+    assert.equal(sentences('Um.', false, null, '', 'Dois.'), zh ? 'Um.Dois.' : 'Um. Dois.', id);
+  }
+  setLang('pt');
 });

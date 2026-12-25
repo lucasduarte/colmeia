@@ -2,18 +2,15 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { Archive, FolderOpen } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { gap, list, plural, sentences, t } from '../lang';
+import { backupText, type BackupInfo } from '../profiles';
 import { rich } from '../rich';
 import { call, useApp } from '../store';
 import { ago, bytes, Button, Dialog, Field, Toggle } from '../ui';
 
-interface Info { path: string; bytes: number; profiles: number; partial: string[]; leftOut: string[] }
-
 /** Faz o backup e conta o que entrou. */
 export async function saveBackup(dest: string | null, only: string[] | null) {
-  const i = await call<Info>('backup', { dest, password: null, only });
-  const extra = i.partial.length > 0 && t('Abertos ou com arquivos que não puderam ser lidos: {list}. Feche-os e faça outro para uma cópia completa.', { list: list(i.partial) });
-  const out = i.leftOut.length > 0 && t('Ficaram de fora, por serem locais: {list}.', { list: list(i.leftOut) });
-  return sentences(plural(i.profiles, 'Backup de {n} perfil salvo ({size}).', 'Backup de {n} perfis salvo ({size}).', { size: bytes(i.bytes) }), out, extra);
+  const i = await call<BackupInfo>('backup', { dest, password: null, only });
+  return backupText(i, bytes(i.bytes));
 }
 
 interface Restored { added: number; kept: number; trashed: number; partial: boolean; previous: string | null; schedules: number; schedulesOn: number; settings: boolean; refused: string[]; missingEngines: string[] }

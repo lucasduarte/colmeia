@@ -550,4 +550,31 @@ mod tests {
         paint(&mut alone, 24, [40, 60, 200], 5, 1.0, false);
         assert!(alone[0][3] == 0 && alone[12 * 24 + 12][3] == 255);
     }
+
+    /// As janelas são do próprio teste, fora da tela, e não tomam a vez de ninguém.
+    #[test]
+    fn so_ha_plaquinha_onde_ha_barra_de_titulo() {
+        // SAFETY: as janelas são criadas, consultadas e destruídas nesta mesma thread.
+        unsafe {
+            let make = |style: WINDOW_STYLE, owner: Option<HWND>| CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("teste"), style, -9000, -9000, 300, 200, owner, None, None, None).unwrap();
+            let title = WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+            let (plain, video, hidden) = (make(title, None), make(WS_POPUP | WS_VISIBLE, None), make(WS_CAPTION | WS_SYSMENU, None));
+            let (owned, cut) = (make(WS_POPUP | title, Some(plain)), make(title, None));
+            let has = |h: HWND| has_title(h.0 as isize);
+            assert!(has(plain));
+            assert!(!has(video), "um vídeo em tela cheia não tem barra");
+            assert!(!has(hidden) && !has(owned));
+            assert!(has(cut));
+            SetWindowRgn(cut, Some(CreateRectRgn(0, 0, 0, 0)), false);
+            assert!(!has(cut), "ao sair do modo jogos, nada dela está à vista");
+            SetWindowRgn(cut, Some(CreateRectRgn(0, 0, 50, 50)), false);
+            assert!(has(cut));
+            SetWindowRgn(cut, None, false);
+            assert!(has(cut));
+            for h in [owned, plain, video, hidden, cut] {
+                DestroyWindow(h).unwrap();
+            }
+            assert!(!has(plain), "ela já fechou");
+        }
+    }
 }

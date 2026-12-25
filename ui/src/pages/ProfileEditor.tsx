@@ -4,27 +4,22 @@ import { useState } from 'react';
 import { Avatar } from '../Avatar';
 import { ColorField } from '../ColorField';
 import { EcoFps, LIMITS } from '../Eco';
+import { engineFor } from '../engine';
 import { ExtensionIcon, hasExtension } from '../ExtensionIcon';
-import { gap, list, locale, plural, split, t } from '../lang';
+import { gap, list, plural, split, t } from '../lang';
+import { num, readDegrees, shown } from '../number';
+import { unfinished } from '../profiles';
 import { rich } from '../rich';
 import { browserOf } from '../Local';
 import { lostEngine } from '../pending';
 import { call, useApp } from '../store';
 import type { Cleanup, Extension, Fingerprint, Profile, Reminder, Source } from '../types';
-import { Button, country, Dialog, engineFor, engineName, Field, IconButton, Toggle, useLeave } from '../ui';
+import { Button, country, Dialog, engineName, Field, IconButton, Toggle, useLeave } from '../ui';
+import { zoneLost, zoneName, ZONES } from '../zone';
 import { splitTags } from './Profiles';
 
 const TABS = { Geral: t('Geral'), Conta: t('Conta'), Abertura: t('Abertura'), Localização: t('Localização'), Identidade: t('Identidade'), Extensões: t('Extensões'), Cookies: t('Cookies') } as const;
-const ZONES = Intl.supportedValuesOf('timeZone');
-/** O navegador só aplica o nome com as maiúsculas certas. */
-const zoneExists = (text: string) => { try { return !/^[+-]/.test(text) && !!new Intl.DateTimeFormat('en', { timeZone: text }); } catch { return false; } };
-/** O navegador só aceita as maiúsculas certas, e nomes como US/Eastern não estão na lista. */
-const zone = (text: string) => {
-  const name = text.trim();
-  return ZONES.find((z) => z.toLowerCase() === name.toLowerCase()) ?? (name && zoneExists(name) ? new Intl.DateTimeFormat('en', { timeZone: name }).resolvedOptions().timeZone : name);
-};
 const lines = (text: string) => text.split('\n').map((x) => x.trim()).filter(Boolean);
-const num = (v: string) => (v.trim() === '' || Number.isNaN(+v) ? null : +v);
 
 export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; isOpen: boolean; onClose: () => void }) {
   const { data, attempt, notify } = useApp();
@@ -41,8 +36,9 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
   // JSON e Netscape dizem de que site é cada cookie; `nome=valor` não.
   const needsSite = /=/.test(cookies) && !/^\s*[[{#]/.test(cookies) && !/^\S+\s+(TRUE|FALSE)\s/im.test(cookies);
   const fp = p.fingerprint;
-  const set = (x: Partial<Profile>) => setP({ ...p, ...x });
-  const setFp = (x: Partial<Fingerprint>) => set({ fingerprint: { ...fp, ...x } });
+  // Partem do que está na tela agora: quem espera o núcleo ou uma janela de arquivos não desfaz o que se digitou enquanto isso.
+  const set = (x: Partial<Profile>) => setP((now) => ({ ...now, ...x }));
+  const setFp = (x: Partial<Fingerprint>) => setP((now) => ({ ...now, fingerprint: { ...now.fingerprint, ...x } }));
   const engine = engineFor(data, p.engineId);
   const standard = engineFor(data, null);
   const lost = lostEngine(data.engines, p.engineId);
@@ -62,11 +58,10 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
   const now = JSON.stringify(next);
   const [first] = useState(now);
   const [close, leaving] = useLeave(now !== first || !!cookies.trim(), t('O que você mudou neste perfil ainda não foi salvo.'), onClose);
-  const lostZone = fp.timezoneSource === 'custom' && !!fp.timezone?.trim() && !zoneExists(zone(fp.timezone));
+  const lostZone = zoneLost(fp);
   const submit = async () => {
-    if (lostZone) { setTab('Localização'); return notify(false, t('O fuso {zone} não existe. Escolha um da lista.', { zone: fp.timezone ?? '' })); }
-    if (cookies.trim()) { setTab('Cookies'); return notify(false, t('Os cookies colados ainda não foram importados. Clique em Importar ou apague o texto.')); }
-    if (p.reminder && !p.reminder.at) { setTab('Geral'); return notify(false, t('Falta a data do lembrete. Complete a data ou clique em Tirar.')); }
+    const left = unfinished(p, cookies);
+    if (left) { setTab(left[0]); return notify(false, left[1]); }
     if (await attempt(() => call('save_profile', { profile: next }), isOpen ? t('Salvo; vale na próxima abertura') : t('Perfil salvo'))) onClose();
   };
 
@@ -77,6 +72,11 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
   const chooseDownloads = () => attempt(async () => { const dir = await pickFile({ directory: true }); if (typeof dir === 'string') set({ downloadDir: dir }); });
 
   const copy = (netscape: boolean) => attempt(async () => navigator.clipboard.writeText(await call<string>('export_cookies', { id: p.id, netscape })), t('Cookies copiados'));
+
+  const renew = () => attempt(async () => {
+    const { seed, cpuCores, memoryGb, webglVendor, webglRenderer, canvasNoise, audioNoise } = await call<Fingerprint>('renewed_fingerprint', { fingerprint: fp });
+    setFp({ seed, cpuCores, memoryGb, webglVendor, webglRenderer, canvasNoise, audioNoise });
+  });
 
   const source = (label: string, key: 'timezoneSource' | 'languageSource' | 'geoSource') => (
     <Field label={label}>
@@ -102,7 +102,7 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
         <Field label={t('Motor')} hint={p.local ? t('Um perfil local abre sempre no {browser}, de onde veio.', { browser: browserOf(p.local) }) : t('Ao trocar, os logins vão junto; o resto dos dados fica guardado no motor anterior.')}><select disabled={!!p.local} value={p.engineId ?? ''} onChange={(e) => set({ engineId: e.target.value || null })}><option value="">{standard ? t('Padrão ({engine})', { engine: engineName(standard) }) : t('Padrão')}</option>{lost && <option value={lost}>{t('Motor não instalado')}</option>}{data.engines.map((e) => <option key={e.id} value={e.id}>{engineName(e)}</option>)}</select></Field>
         <ColorField value={p.color} onChange={(color) => set({ color })} />
         <div className="field"><span>{t('Avatar')}</span>
-          <div className="row"><Avatar p={p} size={72} /><Button icon={<Shuffle size={15} />} onClick={() => attempt(async () => { const avatar = await call<number>('new_avatar'); setP((now) => ({ ...now, avatar })); })}>{t('Gerar outro')}</Button></div>
+          <div className="row"><Avatar p={p} size={72} /><Button icon={<Shuffle size={15} />} onClick={() => attempt(async () => { const avatar = await call<number>('new_avatar'); set({ avatar }); })}>{t('Gerar outro')}</Button></div>
         </div>
         <Field label={t('Status')}><select value={p.statusId ?? ''} onChange={(e) => set({ statusId: e.target.value || null })}><option value="">{t('Sem status')}</option>{data.statuses.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         <Field label={t('Etiquetas')} hint={t('Separe por vírgula.')}><input value={tags} placeholder={t('br, principal')} onChange={(e) => setTags(e.target.value)} /></Field>
@@ -153,7 +153,7 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
         <Field label={t('Proxy')} hint={`${t('Se ele não responder, o perfil não abre.')}${!p.proxyId || !direct.length ? '' : `${gap()}${direct.length > 3 ? t('Saem direto, sem ele: {sites} e mais {n}.', { sites: list(direct.slice(0, 3)), n: direct.length - 3 }) : t('Saem direto, sem ele: {sites}.', { sites: list(direct) })}`}`}><select value={p.proxyId ?? ''} onChange={(e) => set({ proxyId: e.target.value || null })}><option value="">{t('Sem proxy')}</option>{data.proxies.map((x) => <option key={x.id} value={x.id}>{x.name}{x.lastCheck?.ok ? ` · ${country(x.lastCheck.countryCode, x.lastCheck.country)}` : ''}</option>)}</select></Field>
         <Field label="WebRTC"><select value={fp.webrtc} onChange={(e) => setFp({ webrtc: e.target.value as Fingerprint['webrtc'] })}><option value="proxy">{t('Só pelo proxy (esconde o IP real)')}</option><option value="real">{t('Normal')}</option><option value="disabled">{t('Desativado')}</option></select></Field>
         {source(t('Fuso horário'), 'timezoneSource')}
-        {fp.timezoneSource === 'custom' ? <Field label={t('Fuso')} hint={lostZone ? <span className="warn">{t('Este fuso não existe. Escolha um da lista.')}</span> : undefined}><input list="fusos" value={fp.timezone ?? ''} placeholder={t('America/Sao_Paulo')} onChange={(e) => setFp({ timezone: e.target.value })} onBlur={() => setFp({ timezone: zone(fp.timezone ?? '') })} /><datalist id="fusos">{ZONES.map((z) => <option key={z} value={z} />)}</datalist></Field> : <span />}
+        {fp.timezoneSource === 'custom' ? <Field label={t('Fuso')} hint={lostZone ? <span className="warn">{t('Este fuso não existe. Escolha um da lista.')}</span> : undefined}><input list="fusos" value={fp.timezone ?? ''} placeholder={t('America/Sao_Paulo')} onChange={(e) => setFp({ timezone: e.target.value })} onBlur={() => setFp({ timezone: zoneName(fp.timezone ?? '') })} /><datalist id="fusos">{ZONES.map((z) => <option key={z} value={z} />)}</datalist></Field> : <span />}
         {source(t('Idioma'), 'languageSource')}
         {fp.languageSource === 'custom' ? <Field label={t('Idiomas, em ordem')}><input value={langs} placeholder={t('pt-BR, pt, en')} onChange={(e) => setLangs(e.target.value)} /></Field> : <span />}
         {source(t('Localização'), 'geoSource')}
@@ -162,7 +162,7 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
 
       {tab === 'Identidade' && <>
         <div className="row">
-          <Button icon={<Dices size={16} />} onClick={() => attempt(async () => setFp({ ...await call<Fingerprint>('renewed_fingerprint', { fingerprint: fp }), languages: fp.languages }))}>{t('Gerar identidade aleatória')}</Button>
+          <Button icon={<Dices size={16} />} onClick={renew}>{t('Gerar identidade aleatória')}</Button>
           {!firefox && <span className="dim" title={t('Muda junto com a identidade e decide a variação de imagem e áudio')}>{t('Assinatura {code}', { code: fp.seed.toString(16).padStart(8, '0') })}</span>}
         </div>
         <p className="note">{firefox ? t('No Firefox, só os núcleos mudam.') : t('Troca os núcleos, a memória, a placa de vídeo e a assinatura de imagem e áudio.')}{gap()}{t('Localização e user agent ficam como estão. Só vale depois de salvar.')}{p.lastOpenedAt && `${gap()}${t('Sites em que este perfil já entrou podem pedir login de novo.')}`}</p>
@@ -199,13 +199,11 @@ export function ProfileEditor({ profile, isOpen, onClose }: { profile: Profile; 
   );
 }
 
-/** Aceita vírgula ou ponto; o campo de número do navegador engole a vírgula. */
 function Degrees({ label, max, value, onChange }: { label: string; max: number; value: number | null; onChange: (v: number | null) => void }) {
-  const [text, setText] = useState(value === null ? '' : String(value).replace('.', (0.5).toLocaleString(locale())[1])); // com o separador da língua
-  const read = (x: string) => { const n = num(x.replace(',', '.')); return n !== null && Math.abs(n) <= max ? n : null; };
+  const [text, setText] = useState(value === null ? '' : shown(value));
   return (
-    <Field label={label} hint={text.trim() && read(text) === null ? <span className="warn">{t('Um número de -{max} a {max}.', { max })}</span> : undefined}>
-      <input inputMode="decimal" value={text} onChange={(e) => { setText(e.target.value); onChange(read(e.target.value)); }} />
+    <Field label={label} hint={text.trim() && readDegrees(text, max) === null ? <span className="warn">{t('Um número de -{max} a {max}.', { max })}</span> : undefined}>
+      <input inputMode="decimal" value={text} onChange={(e) => { setText(e.target.value); onChange(readDegrees(e.target.value, max)); }} />
     </Field>
   );
 }

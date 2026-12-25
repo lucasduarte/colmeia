@@ -122,6 +122,23 @@ impl Tabs {
         Self { trail: vec![target], ..Default::default() }
     }
 
+    /// A aba do roteiro entre as que estão abertas agora. `None` se nenhuma das dele sobrou.
+    fn follow(&mut self, pages: &[Page]) -> Option<Page> {
+        let known = std::mem::replace(&mut self.known, pages.iter().map(|p| p.target_id.clone()).collect());
+        // Só as que a própria aba do roteiro abriu: a pessoa pode estar usando as outras.
+        for p in pages.iter().filter(|p| !known.is_empty() && !known.contains(&p.target_id)) {
+            if p.opener.is_some() && p.opener.as_ref() == self.trail.last() {
+                self.trail.push(p.target_id.clone());
+            }
+        }
+        self.trail.retain(|id| pages.iter().any(|p| p.target_id == *id));
+        let current = self.trail.last().and_then(|id| pages.iter().find(|p| p.target_id == *id).cloned());
+        if let Some(p) = &current {
+            self.count_from(&p.target_id, pages);
+        }
+        current
+    }
+
     /// A conta das abas do roteiro começa na primeira que ele usa.
     fn count_from(&mut self, current: &str, pages: &[Page]) {
         if self.own.is_empty() {
@@ -564,22 +581,7 @@ impl Runner<'_> {
     /// A aba do roteiro: começa na que está à frente e passa para a que a página abrir.
     async fn page(&self) -> Result<Page> {
         let pages = self.session.pages();
-        let current = {
-            let mut t = self.tabs.lock().unwrap();
-            let known = std::mem::replace(&mut t.known, pages.iter().map(|p| p.target_id.clone()).collect());
-            // Só as que a própria aba do roteiro abriu: a pessoa pode estar usando as outras.
-            for p in pages.iter().filter(|p| !known.is_empty() && !known.contains(&p.target_id)) {
-                if p.opener.is_some() && p.opener.as_ref() == t.trail.last() {
-                    t.trail.push(p.target_id.clone());
-                }
-            }
-            t.trail.retain(|id| pages.iter().any(|p| p.target_id == *id));
-            let current = t.trail.last().and_then(|id| pages.iter().find(|p| p.target_id == *id).cloned());
-            if let Some(p) = &current {
-                t.count_from(&p.target_id, &pages);
-            }
-            current
-        };
+        let current = self.tabs.lock().unwrap().follow(&pages);
         if let Some(p) = current {
             return Ok(p);
         }
@@ -692,11 +694,7 @@ impl Runner<'_> {
             anyhow::Ok((at, v))
         };
         let done = done.await;
-        // Quem não respondeu não disse que o elemento não existe: "Se não existir" seguiria pelo caminho errado.
-        if done.as_ref().is_err_and(mute) {
-            return done.map(Some);
-        }
-        let done = settled(&self.session, done).map_err(|e| if e.is::<Bad>() { Bad(selector.into()).into() } else { e })?;
+        let done = verdict(self.session.cdp.is_closed(), done).map_err(|e| if e.is::<Bad>() { Bad(selector.into()).into() } else { e })?;
         Ok(done.filter(|(_, v)| *v != Value::Null && *v != Value::Bool(false)))
     }
 
@@ -835,7 +833,7 @@ fn asks(code: &str, name: &str) -> bool {
 }
 
 /// O clique, ou a tecla, fechou a própria aba: ele valeu, só não teve resposta.
-fn closed_by(sent: &Result<Value>) -> bool {
+pub(crate) fn closed_by(sent: &Result<Value>) -> bool {
     sent.as_ref().is_err_and(|e| e.root_cause().to_string() == cdp::gone())
 }
 
@@ -860,19 +858,25 @@ async fn poll(s: &Session, sid: &str, expr: &str, timeout_ms: u64) -> Result<Val
 
 /// `None` enquanto a expressão não vale nada ainda.
 async fn check(s: &Session, sid: &str, expr: &str) -> Result<Option<Value>> {
-    Ok(settled(s, s.cdp.eval(sid, expr).await)?.filter(|v| *v != Value::Null && *v != Value::Bool(false)))
+    let done = s.cdp.eval(sid, expr).await;
+    Ok(settled(s.cdp.is_closed(), done)?.filter(|v| *v != Value::Null && *v != Value::Bool(false)))
 }
 
 /// O navegador não respondeu no prazo.
-fn mute(e: &anyhow::Error) -> bool {
+pub(crate) fn mute(e: &anyhow::Error) -> bool {
     format!("{e:#}").contains(&cdp::silent())
 }
 
-/// Durante uma navegação a página ou o quadro somem por um instante: esses erros viram `None`.
-fn settled<T>(s: &Session, r: Result<T>) -> Result<Option<T>> {
+/// Como `settled`, mas quem não respondeu não disse que o elemento não existe: "Se não existir" seguiria pelo caminho errado.
+fn verdict<T>(closed: bool, r: Result<T>) -> Result<Option<T>> {
+    if r.as_ref().is_err_and(mute) { r.map(Some) } else { settled(closed, r) }
+}
+
+/// Durante uma navegação a página ou o quadro somem por um instante: esses erros viram `None`. `closed`: o navegador fechou.
+fn settled<T>(closed: bool, r: Result<T>) -> Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
-        Err(e) if s.cdp.is_closed() => Err(e),
+        Err(e) if closed => Err(e),
         // Esperar não conserta um seletor mal escrito.
         Err(e) if e.to_string().contains("SyntaxError") => Err(Bad(String::new()).into()),
         Err(_) => Ok(None),
@@ -951,5 +955,42 @@ mod tests {
         for code in ["document.querySelector('input[type=password]').value = vars.nome", "$('[type=\"password\"]')", "$('#password')", "$('[autocomplete=current-password]')", "f.type === 'password'", "$('.password').focus()", "return form.password.value", "say('Forgot password')", "{ form.password = 1 }"] {
             assert!(!asks(code, "password"), "{code}");
         }
+    }
+
+    /// Com o computador ocupado, "Se não existir" seguia como se o elemento não estivesse lá.
+    #[tokio::test]
+    async fn navegador_calado_nao_e_elemento_inexistente() {
+        let (_open, rx) = tokio::sync::oneshot::channel();
+        let quiet = cdp::Reply::new(rx, "Runtime.evaluate").wait(Duration::from_millis(1)).await.map(drop).unwrap_err();
+        assert!(mute(&quiet));
+        assert!(verdict::<()>(false, Err(quiet)).is_err_and(|e| mute(&e)));
+        let said = |text: &str| Err::<u8, _>(anyhow::anyhow!("{text}").context("Runtime.evaluate"));
+        // A página estava trocando: a próxima tentativa a encontra.
+        assert!(matches!(verdict(false, Err::<u8, _>(anyhow::anyhow!("Cannot find context with specified id"))), Ok(None)));
+        assert!(matches!(verdict(false, said("a aba foi fechada")), Ok(None)));
+        assert!(verdict(false, Err::<u8, _>(anyhow::anyhow!("SyntaxError: 'a[' is not a valid selector"))).unwrap_err().is::<Bad>(), "tentar de novo não conserta");
+        assert!(verdict(true, said("Cannot find context")).is_err(), "o navegador fechou");
+        assert!(matches!(verdict(false, Ok(7)), Ok(Some(7))));
+    }
+
+    /// Uma aba aberta pela pessoa durante o roteiro virava a dele, e ele clicava nela.
+    #[test]
+    fn o_roteiro_nao_segue_a_aba_que_a_pessoa_abriu() {
+        let page = |id: &str| {
+            let (id, opener) = id.split_once('<').map_or((id, None), |(id, by)| (id, Some(by)));
+            crate::session::fake::page(id, "https://x.com/", opener)
+        };
+        let mut t = Tabs::at("a".into());
+        let mut now = |ids: &str| t.follow(&ids.split_whitespace().map(page).collect::<Vec<_>>()).map(|p| p.target_id);
+        // `x<y`: a aba x foi aberta por y. As que já estavam lá não são dele, seja quem for que as abriu.
+        assert_eq!(now("antiga<a a").as_deref(), Some("a"));
+        assert_eq!(now("antiga<a a pessoa").as_deref(), Some("a"), "aberta pela pessoa");
+        assert_eq!(now("antiga<a a pessoa dela<pessoa").as_deref(), Some("a"), "aberta por uma aba da pessoa");
+        assert_eq!(now("antiga<a a pessoa dela<pessoa pop<a").as_deref(), Some("pop"));
+        assert_eq!(now("antiga<a a pessoa pop<a outra<a").as_deref(), Some("pop"), "a que ele deixou não o leva mais");
+        assert_eq!(now("antiga<a a pessoa pop<a outra<a login<pop").as_deref(), Some("login"));
+        assert_eq!(now("antiga<a a pessoa outra<a login<pop").as_deref(), Some("login"));
+        assert_eq!(now("antiga<a a pessoa outra<a").as_deref(), Some("a"), "volta à que estava antes");
+        assert_eq!(now("antiga<a pessoa outra<a"), None);
     }
 }

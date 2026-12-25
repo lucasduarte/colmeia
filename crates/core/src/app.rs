@@ -45,6 +45,8 @@ const PHOTOS_AT_ONCE: usize = 4;
 const ECHO: Duration = Duration::from_millis(400);
 /// Existe na pasta do perfil enquanto ele está aberto, se algo precisa ser apagado depois.
 const OPEN_MARK: &str = "aberto";
+/// Quanto se insiste com um arquivo preso. Nos testes, o bastante para ver que não deu.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 800 } else { 8000 });
 /// Resumo gravado na pasta de resultados de cada execução.
 const SUMMARY: &str = "execucao.json";
 
@@ -344,13 +346,20 @@ fn is_outdated(p: &Profile, zone: Option<&str>, new: &ProxyCheck) -> bool {
     other_zone || other_country && [f.timezone_source, f.language_source, f.geo_source].contains(&Source::Proxy)
 }
 
+/// Um disco cheio ou desligado não se resolve sozinho em dois minutos: depois de uma falha, só uma hora mais tarde.
+fn backup_is_due(last: Option<&str>, every_hours: u32, failed_ago: Option<Duration>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let last = last.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    let due = last.is_none_or(|t| (now - t.to_utc()).num_minutes() >= i64::from(every_hours) * 60);
+    due && failed_ago.is_none_or(|t| t > Duration::from_secs(3600))
+}
+
 /// Insiste por alguns segundos: antivírus e processos auxiliares do navegador seguram arquivos por instantes.
 async fn insist(f: impl Fn() -> Result<()> + Send + 'static) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let started = Instant::now();
         loop {
             let done = f();
-            if done.is_ok() || started.elapsed() > Duration::from_secs(8) {
+            if done.is_ok() || started.elapsed() > PATIENCE {
                 return done;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -1921,35 +1930,37 @@ impl App {
 
     /// Verifica de tempos em tempos se está na hora do backup automático.
     pub async fn backup_loop(self: Arc<Self>) {
-        let (mut failed, mut told): (Option<std::time::Instant>, bool) = (None, false);
+        let (mut failed, mut told) = (None, false);
         loop {
             tokio::time::sleep(Duration::from_secs(120)).await;
-            let Ok(s) = self.store.settings() else { continue };
-            if s.backup_every_hours == 0 {
-                continue;
+            self.backup_turn(&mut failed, &mut told).await;
+        }
+    }
+
+    /// `failed` é quando o último falhou, e `told`, se a falta da senha já teve aviso.
+    async fn backup_turn(self: &Arc<Self>, failed: &mut Option<Instant>, told: &mut bool) {
+        let Ok(s) = self.store.settings() else { return };
+        if s.backup_every_hours == 0 {
+            return;
+        }
+        // O automático não liga sem senha: vazia, ela foi guardada por outro Windows, ou antes de a senha deste ser redefinida.
+        if s.backup_password.is_empty() {
+            if !std::mem::replace(told, true) {
+                self.emit("notice", json!({"ok": false, "text": t!("O backup automático está parado: o Windows não consegue mais abrir a senha guardada. Digite a senha de novo na página Backup")}));
             }
-            // O automático não liga sem senha: vazia, ela foi guardada por outro Windows, ou antes de a senha deste ser redefinida.
-            if s.backup_password.is_empty() {
-                if !std::mem::replace(&mut told, true) {
-                    self.emit("notice", json!({"ok": false, "text": t!("O backup automático está parado: o Windows não consegue mais abrir a senha guardada. Digite a senha de novo na página Backup")}));
+            return;
+        }
+        *told = false;
+        if backup_is_due(s.last_backup_at.as_deref(), s.backup_every_hours, failed.map(|t| t.elapsed()), chrono::Utc::now()) {
+            match self.backup(None, None, None, true).await {
+                Ok(i) => {
+                    *failed = None;
+                    let open = if i.partial.is_empty() { String::new() } else { t!(". Abertos ou com arquivos que não puderam ser lidos: {}", lang::list(&i.partial)) };
+                    self.emit("notice", json!({"ok": true, "text": t!("Backup automático salvo em {}{open}", i.path)}));
                 }
-                continue;
-            }
-            told = false;
-            let last = s.last_backup_at.and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok());
-            let due = last.is_none_or(|t| (chrono::Utc::now() - t.to_utc()).num_minutes() >= i64::from(s.backup_every_hours) * 60);
-            // Um disco cheio ou desligado não se resolve sozinho em dois minutos.
-            if due && failed.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
-                match self.backup(None, None, None, true).await {
-                    Ok(i) => {
-                        failed = None;
-                        let open = if i.partial.is_empty() { String::new() } else { t!(". Abertos ou com arquivos que não puderam ser lidos: {}", lang::list(&i.partial)) };
-                        self.emit("notice", json!({"ok": true, "text": t!("Backup automático salvo em {}{open}", i.path)}));
-                    }
-                    Err(e) => {
-                        failed = Some(std::time::Instant::now());
-                        self.emit("notice", json!({"ok": false, "text": t!("O backup automático falhou e será tentado de novo em uma hora: {e:#}")}));
-                    }
+                Err(e) => {
+                    *failed = Some(Instant::now());
+                    self.emit("notice", json!({"ok": false, "text": t!("O backup automático falhou e será tentado de novo em uma hora: {e:#}")}));
                 }
             }
         }
@@ -2728,6 +2739,268 @@ mod tests {
         assert!(is_outdated(&p, zone, &new("CA", "America/New_York")), "o idioma e o local seguem o país");
         let manual = Fingerprint { timezone_source: Source::Custom, language_source: Source::Custom, geo_source: Source::Custom, ..Default::default() };
         assert!(!is_outdated(&Profile { fingerprint: manual, ..p }, zone, &new("JP", "Asia/Tokyo")), "nada nele segue o proxy");
+    }
+
+    /// Escrita no perfil, em vários de uma vez ou vinda de um backup, ela tirava o navegador do proxy.
+    #[tokio::test]
+    async fn opcao_que_fura_o_proxy_e_recusada_ao_criar_salvar_e_abrir() {
+        let (dir, app) = app();
+        let id = profiles_without_browser(&dir, &app, Profile { name: "P".into(), ..Default::default() }, 1).remove(0);
+        let bad = Profile { launch_args: vec!["--proxy-server=a".into()], ..app.store.profile(&id).unwrap() };
+        let ours = |e: anyhow::Error| assert!(format!("{e:#}").contains("controlada pelo app"), "{e:#}");
+        ours(app.create_profiles(bad.clone(), 1).unwrap_err());
+        ours(app.save_profile(bad.clone()).unwrap_err());
+        ours(app.patch_profiles(std::slice::from_ref(&id), json!({"launchArgs": bad.launch_args}).as_object().unwrap()).unwrap_err());
+        assert!(app.store.all_profiles().unwrap().iter().all(|p| p.launch_args.is_empty()));
+        // Um backup não passa por nenhum desses. Sem a recusa, o erro seria o do navegador, que é um arquivo vazio.
+        app.store.save_profile(&bad).unwrap();
+        ours(app.open(&id, OpenWith::default()).await.err().unwrap());
+    }
+
+    /// A recuperação cifrava os dados com ela, e ninguém mais tinha como abrir os logins.
+    #[tokio::test]
+    async fn chave_que_sobrou_num_perfil_sem_senha_nao_tranca_os_logins() {
+        let (_dir, app) = app();
+        let id = app.create_profiles(Profile::default(), 1).unwrap().remove(0).id;
+        let dir = app.store.profile_dir(&id);
+        let (file, key) = (dir.join("data-chrome/Default/Cookies"), Key::new().unwrap());
+        for sealed in [false, true] {
+            put(&file, "x");
+            vault::trust_loose(&dir, &key).unwrap();
+            if sealed {
+                vault::seal(&dir, &key).unwrap();
+                vault::open(&dir, &key).unwrap();
+            }
+            app.recover().await;
+            assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), "x", "já cifrado: {sealed}");
+            assert!(!vault::sealed_file(&dir).exists() && !dir.join("open.key").exists());
+            assert!(app.store.profile(&id).unwrap().lock.is_none() && !app.is_busy(&id));
+        }
+    }
+
+    /// Só faltava apagar as sobras, mas a senha era desfeita, e os dados ficavam cifrados sem a chave guardada.
+    #[tokio::test]
+    async fn senha_com_arquivo_preso_continua_valendo() {
+        let (_dir, app) = app();
+        let id = app.create_profiles(Profile::default(), 1).unwrap().remove(0).id;
+        let dir = app.store.profile_dir(&id);
+        let (login, pdf) = (dir.join("data-chrome/Default/Cookies"), dir.join("downloads/nota.pdf"));
+        put(&login, "do site");
+        put(&pdf, "x");
+        let busy = held(&pdf, 1);
+        assert!(app.set_password(&id, None, Some("mel1".into())).await.is_err());
+        let lock = app.store.profile(&id).unwrap().lock.expect("a senha foi desfeita com os dados já cifrados");
+        drop(busy);
+        let p = app.store.profile(&id).unwrap();
+        app.before_open(&p, Some(Key::unwrap(&lock, "mel1").unwrap())).await.unwrap();
+        assert!(std::fs::read_to_string(&login).unwrap() == "do site" && pdf.exists() && !app.is_busy(&id));
+    }
+
+    /// O arquivo do backup saía com dados soltos e cifrados misturados.
+    #[tokio::test]
+    async fn senha_espera_o_backup_terminar() {
+        let (_dir, app) = app();
+        let id = app.create_profiles(Profile::default(), 1).unwrap().remove(0).id;
+        let dir = app.store.profile_dir(&id);
+        put(&dir.join("data-chrome/Default/Cookies"), "x");
+        let packing = app.packing.lock().await;
+        let refused = app.set_password(&id, None, Some("mel1".into())).await.expect_err("mudou a senha no meio do backup");
+        assert!(refused.to_string().contains("espere o backup terminar"), "{refused:#}");
+        assert!(app.store.profile(&id).unwrap().lock.is_none() && !vault::sealed_file(&dir).exists() && !app.is_busy(&id));
+        drop(packing);
+        app.set_password(&id, None, Some("mel1".into())).await.unwrap();
+        assert!(app.store.profile(&id).unwrap().lock.is_some() && vault::sealed_file(&dir).exists());
+    }
+
+    /// O que fosse gravado na pasta antiga se perdia.
+    #[tokio::test]
+    async fn nada_mexe_nos_dados_durante_a_mudanca() {
+        let (dir, app) = app();
+        let ids: Vec<String> = app.create_profiles(Profile { name: "P".into(), ..Default::default() }, 3).unwrap().into_iter().map(|p| p.id).collect();
+        ids.iter().for_each(|id| put(&app.store.profile_dir(id).join("data-chrome/Default/Cookies"), "x"));
+        app.trash(&ids[..1], true).unwrap();
+        let csv = dir.0.join("p.csv");
+        put(&csv, "nome,grupo,proxy\nNovo,Lojas,1.2.3.4:80\n");
+        let all = || {
+            let mut files: Vec<_> = walkdir::WalkDir::new(app.store.profiles_dir()).into_iter().flatten().map(|e| e.into_path()).collect();
+            files.sort();
+            (app.store.all_profiles().unwrap(), app.store.groups().unwrap().len(), app.store.proxies().unwrap().len(), files)
+        };
+        let before = all();
+        let tried = || async {
+            let purged = app.purge(&ids[..1]).err();
+            let cookies = app.import_cookies(&ids[1], "sid=1", "loja.com").await.err();
+            let password = app.set_password(&ids[2], None, Some("mel1".into())).await.err();
+            let sheet = app.import_profiles(&csv, &Profile::default()).await.err();
+            [("apagar", purged), ("cookies", cookies), ("senha", password), ("planilha", sheet)].map(|(what, e)| (what, e.map(|e| e.to_string())))
+        };
+        let changing = app.data.write().await;
+        assert_eq!(tried().await, ["apagar", "cookies", "senha", "planilha"].map(|what| (what, Some(moving()))));
+        assert!(all() == before, "mudou alguma coisa");
+        drop(changing);
+        assert!(tried().await.iter().all(|(_, e)| e.is_none()));
+        assert!(app.store.profile(&ids[0]).is_err() && app.store.profile(&ids[1]).unwrap().restore_cookies && app.store.profile(&ids[2]).unwrap().lock.is_some() && app.store.groups().unwrap().len() == 1);
+    }
+
+    /// Escritas de formas diferentes, valia a primeira, e não a última escolha.
+    #[tokio::test]
+    async fn a_ultima_regra_do_mesmo_site_vale() {
+        let (_dir, app) = app();
+        let rule = |site: &str, id: &str| LinkRule { site: site.into(), profile_id: id.into() };
+        let sent = [rule("https://www.Loja.com/", "p1"), rule("loja.com", "p2"), rule("loja.com/painel", "p3")];
+        app.change_settings(&json!({"linkRules": sent})).await.unwrap();
+        assert_eq!(app.store.settings().unwrap().link_rules, [rule("loja.com", "p2"), rule("loja.com/painel", "p3")]);
+    }
+
+    /// A abertura já leu o arquivo, e o fechamento grava por cima dele: os cookies importados sumiam.
+    #[tokio::test]
+    async fn nao_importa_cookies_com_o_perfil_abrindo_ou_fechando() {
+        let (_dir, app) = app();
+        let id = app.create_profiles(Profile::default(), 1).unwrap().remove(0).id;
+        for list in [&app.opening, &app.closing] {
+            list.lock().unwrap().insert(id.clone());
+            let refused = app.import_cookies(&id, "sid=1", "loja.com").await.expect_err("importou no meio");
+            assert!(refused.to_string().contains("terminar de abrir ou de fechar"), "{refused:#}");
+            assert!(!app.store.profile_dir(&id).join("cookies.bin").exists() && !app.store.profile(&id).unwrap().restore_cookies);
+            list.lock().unwrap().remove(&id);
+        }
+        assert_eq!(app.import_cookies(&id, "sid=1", "loja.com").await.unwrap(), 1);
+    }
+
+    /// Com um arquivo preso ao fechar, a marca era tirada, e os dados que deviam sumir ficavam para sempre.
+    #[tokio::test]
+    async fn o_que_nao_deu_para_apagar_e_apagado_na_proxima_vez() {
+        let (_dir, app) = app();
+        let p = app.create_profiles(Profile { cleanup: Cleanup::Data, ..Default::default() }, 1).unwrap().remove(0);
+        let dir = app.store.profile_dir(&p.id);
+        let (login, pdf, mark) = (dir.join("data-chrome/Default/Cookies"), dir.join("downloads/nota.pdf"), dir.join(OPEN_MARK));
+        app.before_open(&p, None).await.unwrap();
+        put(&login, "x");
+        put(&pdf, "x");
+        let busy = held(&pdf, 1);
+        let mut events = app.subscribe();
+        app.after_close(&p.id, true, true, Cleanup::Data).await;
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| e.kind == "notice" && e.payload["text"].as_str().unwrap().contains("não foi possível apagar")));
+        assert!(pdf.exists() && mark.exists(), "sem a marca, ninguém mais apaga o que sobrou");
+        drop(busy);
+        app.recover().await;
+        assert!(!pdf.exists() && !login.exists() && !mark.exists() && app.store.profile(&p.id).is_ok());
+    }
+
+    /// Um programa que desligava no meio do pedido parava a abertura, e sobrava um navegador que ninguém acompanhava.
+    #[tokio::test]
+    async fn desistir_do_pedido_nao_corta_a_abertura() {
+        let (dir, app) = app();
+        // Aceita a conexão e não responde: a abertura fica esperando por ele.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = mute.local_addr().unwrap().port();
+        let proxy = tokio::spawn(async move {
+            let mut all = vec![];
+            while let Ok(c) = mute.accept().await {
+                all.push(c);
+            }
+        });
+        app.store.save_proxy(&Proxy { id: "px".into(), host: "127.0.0.1".into(), port, ..Default::default() }).unwrap();
+        let id = profiles_without_browser(&dir, &app, Profile { name: "P".into(), proxy_id: Some("px".into()), ..Default::default() }, 1).remove(0);
+        assert!(tokio::time::timeout(Duration::from_millis(200), app.open(&id, OpenWith::default())).await.is_err(), "não chegou a esperar pelo proxy");
+        assert_eq!(app.opening(), [id.clone()], "a abertura parou junto com o pedido");
+        proxy.abort();
+        let ends = async {
+            while !app.opening().is_empty() || Arc::strong_count(&app) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ends).await.expect("ficou preso em “abrindo”");
+        assert!(app.session(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn campos_do_app_nao_se_editam_por_fora() {
+        let (_dir, app) = app();
+        let p = app.create_profiles(Profile { name: "A".into(), ..Default::default() }, 1).unwrap().remove(0);
+        let ours = json!({
+            "id": "outro", "createdAt": "2020-01-01T00:00:00Z", "deletedAt": "2020-01-01T00:00:00Z", "lock": {"salt": "a", "key": "b"}, "lastOpenedAt": "2020-01-01T00:00:00Z",
+            "lastCountry": "US", "restoreCookies": true, "cookiesFrom": "brave", "cookiesEngine": "x", "local": {"browser": "brave", "place": "C:/x"},
+        });
+        for (field, value) in ours.as_object().unwrap() {
+            let patch = json!({field: value, "notes": "x"});
+            let refused = app.patch_profiles(std::slice::from_ref(&p.id), patch.as_object().unwrap());
+            assert!(refused.is_err_and(|e| e.to_string() == "campo não editável"), "{field}");
+            assert_eq!(app.store.all_profiles().unwrap(), std::slice::from_ref(&p), "{field}");
+        }
+        app.patch_profiles(std::slice::from_ref(&p.id), json!({"notes": "x"}).as_object().unwrap()).unwrap();
+    }
+
+    /// Com o disco cheio, ele era tentado de novo a cada volta, com um aviso de cada vez.
+    #[test]
+    fn backup_que_falhou_espera_uma_hora() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-25T12:00:00Z").unwrap().to_utc();
+        let due = |last: Option<&str>, failed_minutes: Option<u64>| backup_is_due(last, 24, failed_minutes.map(|m| Duration::from_secs(m * 60)), now);
+        assert!(due(None, None) && due(Some("não é uma data"), None), "nunca foi feito");
+        assert!(!due(Some("2026-12-24T13:00:00Z"), None) && due(Some("2026-12-24T12:00:00Z"), None), "a cada 24 horas");
+        assert!(due(Some("2026-12-24T09:00:00-03:00"), None) && !due(Some("2026-12-24T09:01:00-03:00"), None), "em outro fuso");
+        assert!([None, Some("2026-12-20T12:00:00Z")].iter().all(|last| !due(*last, Some(2)) && !due(*last, Some(60)) && due(*last, Some(61))), "depois de uma falha");
+        assert!(!due(Some("2026-12-25T11:00:00Z"), Some(61)), "o de uma hora atrás deu certo");
+    }
+
+    /// Sem a senha guardada, o automático parava sem dizer nada.
+    #[tokio::test]
+    async fn backup_parado_avisa_uma_vez() {
+        let (dir, app) = app();
+        let mut events = app.subscribe();
+        let (mut failed, mut told) = (None, false);
+        let mut turn = async |every: u32, password: &str, last: Option<String>| {
+            app.store.edit_settings(|s| { (s.backup_every_hours, s.backup_password, s.last_backup_at) = (every, password.into(), last); Ok(()) }).unwrap();
+            app.backup_turn(&mut failed, &mut told).await;
+            std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e.kind == "notice" && e.payload["ok"] == false && e.payload["text"].as_str().unwrap().contains("está parado")).count()
+        };
+        assert_eq!([turn(1, "", None).await, turn(1, "", None).await, turn(1, "", None).await], [1, 0, 0]);
+        // Digitada de novo, e perdida outra vez.
+        assert_eq!([turn(1, "senha do backup", Some(now())).await, turn(1, "", None).await, turn(1, "", None).await], [0, 1, 0]);
+        // Desligado, não há o que avisar nem o que fazer.
+        assert_eq!([turn(0, "", None).await, turn(0, "senha do backup", None).await], [0, 0]);
+        assert_eq!(std::fs::read_dir(dir.0.join("backups")).unwrap().count(), 0);
+    }
+
+    /// Com menos linhas do que perfis, o roteiro rodava nos que sobravam com as variáveis vazias.
+    #[tokio::test]
+    async fn perfil_sem_linha_na_planilha_e_pulado() {
+        let (dir, app) = app();
+        let profile_ids = profiles_without_browser(&dir, &app, Profile { name: "P".into(), ..Default::default() }, 2);
+        let csv = dir.0.join("d.csv");
+        put(&csv, "email\nana@loja.com\n");
+        let script = app.save_script(Script { name: "R".into(), steps: vec![Action::Break.into()], ..Default::default() }).unwrap();
+        let options = RunOptions { profile_ids: profile_ids.clone(), data_file: Some(csv.display().to_string()), data_mode: DataMode::All, ..Default::default() };
+        app.run_script(&script.id, options, RunBy::Api).unwrap();
+        // A execução segura o banco, e a pasta só pode ser apagada depois dela.
+        let ends = async {
+            while app.runs()[0].finished_at.is_none() || Arc::strong_count(&app) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ends).await.expect("a execução não terminou");
+        let run = app.runs().remove(0);
+        assert_eq!(run.profiles.iter().map(|p| (p.status.as_str(), p.rows)).collect::<Vec<_>>(), [("error", 1), ("skipped", 0)]);
+        // O primeiro só parou por falta de navegador; o segundo nem foi preparado para abrir.
+        assert_eq!([0, 1].map(|i| app.store.profile_dir(&profile_ids[i]).exists()), [true, false]);
+    }
+
+    /// O navegador que acabou de fechar ainda segura os arquivos por um momento.
+    #[tokio::test]
+    async fn apagar_de_vez_espera_um_arquivo_preso_por_um_instante() {
+        let (_dir, app) = app();
+        let id = app.create_profiles(Profile::default(), 1).unwrap().remove(0).id;
+        let (dir, ids) = (app.store.profile_dir(&id), [id]);
+        put(&dir.join("data-chrome/Default/Cookies"), "x");
+        app.trash(&ids, true).unwrap();
+        let busy = held(&dir.join("data-chrome/Default/Cookies"), 1);
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(busy);
+        });
+        app.purge(&ids).unwrap();
+        closing.join().unwrap();
+        assert!(!dir.exists() && app.store.profile(&ids[0]).is_err() && std::fs::read_dir(app.store.profiles_dir()).unwrap().next().is_none());
     }
 
     /// Navegadores de verdade saindo por um servidor WireGuard de verdade, tudo neste computador.

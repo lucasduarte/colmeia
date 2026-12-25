@@ -150,3 +150,57 @@ impl App {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::tests::Temp;
+
+    /// A lista exata dos campos: um segredo novo no modelo não pode sair por aqui sem ninguém notar.
+    #[test]
+    fn a_api_nao_entrega_senhas_nem_chaves() {
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+        let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<std::collections::BTreeSet<_>>();
+        let secret = |n: u8| format!("segredo-{n}");
+        let p = Profile {
+            account: Account { username: "ana".into(), password: secret(1), totp: secret(2) }, lock: Some(Lock { salt: secret(3), key: secret(4) }), ..Default::default()
+        };
+        let http = Proxy { username: "bia".into(), password: secret(5), change_url: format!("http://x/{}", secret(6)), ..Default::default() };
+        let tunnel = Proxy { kind: ProxyKind::Wireguard, password: format!("[Interface]\nPrivateKey = {}", secret(7)), ..Default::default() };
+        let (open, plain) = (public_profile(&p), public_profile(&Profile::default()));
+        let proxies = [public_proxy(&http), public_proxy(&tunnel)];
+        for v in proxies.iter().chain([&open, &plain]) {
+            assert!(!v.to_string().contains("segredo") && v.get("lock").is_none(), "{v}");
+        }
+        assert_eq!((&open["account"], &open["locked"]), (&json!({"username": "ana", "hasPassword": true, "hasTotp": true}), &json!(true)));
+        assert_eq!((&plain["account"], &plain["locked"]), (&json!({"username": "", "hasPassword": false, "hasTotp": false}), &json!(false)));
+        assert_eq!(proxies.each_ref().map(|v| v["canChangeIp"].clone()), [json!(true), json!(false)]);
+        for v in &proxies {
+            assert_eq!(keys(v), set(&["id", "name", "kind", "host", "port", "username", "lastCheck", "canChangeIp"]));
+        }
+    }
+
+    /// Com o país do endereço de antes, o perfil abriria com o fuso e o idioma errados.
+    #[test]
+    fn o_teste_do_proxy_so_vale_para_o_mesmo_endereco() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let app = App::new(&dir).unwrap();
+        let checked = |country: &str| Some(ProxyCheck { ok: true, country_code: country.into(), ..Default::default() });
+        let base = Proxy { id: "px".into(), name: "Casa".into(), host: "h".into(), port: 1, username: "u".into(), password: "s".into(), ..Default::default() };
+        // A tela e a API mandam o proxy inteiro, com um teste velho, nenhum ou um inventado.
+        let country = |change: &dyn Fn(&mut Proxy)| {
+            app.store.save_proxy(&Proxy { last_check: checked("BR"), ..base.clone() }).unwrap();
+            let mut p = base.clone();
+            change(&mut p);
+            app.save_proxy(p).unwrap();
+            app.store.proxy("px").unwrap().last_check.map(|c| c.country_code)
+        };
+        let br = Some("BR".to_string());
+        assert_eq!([country(&|p| p.name = "Outro nome".into()), country(&|p| p.last_check = checked("US"))], [br.clone(), br]);
+        let changes: [&dyn Fn(&mut Proxy); 5] = [&|p| p.host = "h2".into(), &|p| p.port = 2, &|p| p.username = "u2".into(), &|p| p.password = "s2".into(), &|p| p.kind = ProxyKind::Socks5];
+        assert_eq!(changes.map(country), [const { None }; 5]);
+        app.save_proxy(Proxy { id: "novo".into(), ..base.clone() }).unwrap();
+        assert!(app.store.proxy("novo").is_ok() && app.store.proxies().unwrap().len() == 2);
+    }
+}

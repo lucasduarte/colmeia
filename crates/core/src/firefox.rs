@@ -116,7 +116,7 @@ pub async fn download(store: &Store, progress: impl Fn(u64, u64)) -> Result<Engi
     let staging = base.join(format!("{id}.part"));
     let _ = fs::remove_dir_all(&staging);
     let result = async {
-        let parts = fetch(&part, &progress).await?;
+        let parts = fetch(&reqwest::Client::new(), URL, &part, &progress).await?;
         let dest = staging.clone();
         tokio::task::spawn_blocking(move || {
             extensions::unzip_some(parts, &dest, wanted)?;
@@ -137,13 +137,13 @@ pub async fn download(store: &Store, progress: impl Fn(u64, u64)) -> Result<Engi
 
 pub const NAME: &str = "Firefox";
 
-async fn fetch(path: &Path, progress: &impl Fn(u64, u64)) -> Result<Parts> {
-    let http = reqwest::Client::new();
+async fn fetch(http: &reqwest::Client, url: &str, path: &Path, progress: &impl Fn(u64, u64)) -> Result<Parts> {
+    // O endereço final é enorme e muda a cada pedido; no erro só atrapalha.
+    let bare = reqwest::Error::without_url;
     let get = |start: u64, len: u64| {
-        let ask = http.get(URL).header("Range", format!("bytes={start}-{}", start + len - 1)).send();
+        let ask = http.get(url).header("Range", format!("bytes={start}-{}", start + len - 1)).send();
         async move {
-            // O endereço final é enorme e muda a cada pedido; no erro só atrapalha.
-            let r = ask.await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
+            let r = ask.await.and_then(|r| r.error_for_status()).map_err(bare)?;
             ensure!(r.status() == 206, "o servidor não aceitou baixar só uma parte do arquivo");
             anyhow::Ok(r)
         }
@@ -153,7 +153,7 @@ async fn fetch(path: &Path, progress: &impl Fn(u64, u64)) -> Result<Parts> {
     let len: u64 = sizes.and_then(|(_, total)| total.parse().ok()).context(t!("o servidor não informou o tamanho do arquivo"))?;
     // O índice do pacote fica no fim.
     let from = len.saturating_sub(1 << 20);
-    let tail = get(from, len - from).await?.bytes().await?;
+    let tail = get(from, len - from).await?.bytes().await.map_err(bare)?;
     let mut file = fs::File::options().read(true).write(true).create(true).truncate(true).open(path)?;
     file.write_all(&tail)?;
     let mut local = tail.len() as u64;
@@ -381,6 +381,7 @@ fn list_key(path: &str) -> Option<(Vec<String>, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn registro_so_perde_o_que_e_desta_copia() {
@@ -473,5 +474,66 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("out/z.js")).unwrap(), "z.js".repeat(50));
         assert!(dir.join("out/b/c.txt").is_file() && !dir.join("out/fonts").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Com o proxy fora do ar ele ia direto, e o WebRTC e o DNS mostravam o IP do computador.
+    #[test]
+    fn o_firefox_com_proxy_nao_sai_por_fora_dele() {
+        let of = |p: &Profile, r: &Resolved, port| prefs(p, r, Path::new("x"), port).into_iter().collect::<BTreeMap<_, _>>();
+        let check = |got: &BTreeMap<&str, Value>, want: &[(&str, Value)]| {
+            let wrong: Vec<_> = want.iter().filter(|(k, v)| got.get(k) != Some(v)).map(|(k, v)| format!("{k} é {:?}, e não {v}", got.get(k))).collect();
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        };
+        let p = Profile { proxy_id: Some("px".into()), ..Default::default() };
+        let r = Resolved { languages: vec!["pt-BR".into()], ..Default::default() };
+        let through = of(&p, &r, Some(81));
+        check(&through, &[
+            ("network.proxy.type", json!(1)), ("network.proxy.http", json!("127.0.0.1")), ("network.proxy.http_port", json!(81)),
+            ("network.proxy.ssl", json!("127.0.0.1")), ("network.proxy.ssl_port", json!(81)),
+            ("media.peerconnection.nat_simulator.block_udp", json!(true)), ("media.peerconnection.ice.proxy_only", json!(true)),
+            ("network.trr.mode", json!(5)), ("network.dns.disabled", json!(true)),
+            ("network.proxy.failover_direct", json!(false)), ("network.proxy.allow_bypass", json!(false)),
+            ("extensions.originControls.grantByDefault", json!(true)),
+        ]);
+        // Só quem pediu o WebRTC de verdade fica sem a trava, e o resto continua no proxy.
+        let real = of(&Profile { fingerprint: Fingerprint { webrtc: WebRtc::Real, ..Default::default() }, ..p.clone() }, &Resolved { webrtc: WebRtc::Real, ..r }, Some(81));
+        check(&real, &[("media.peerconnection.nat_simulator.block_udp", json!(false)), ("media.peerconnection.ice.proxy_only", json!(false)), ("network.dns.disabled", json!(true))]);
+        assert_eq!(of(&p, &Resolved { webrtc: WebRtc::Disabled, ..Default::default() }, Some(81))["media.peerconnection.enabled"], json!(false));
+
+        let alone = of(&Profile::default(), &Resolved::default(), None);
+        check(&alone, &[("network.proxy.type", json!(5)), ("media.peerconnection.nat_simulator.block_udp", json!(false)), ("intl.locale.requested", json!(""))]);
+        // O que só existe em alguns casos tem de sair do perfil quando deixar de valer, senão ficaria para sempre.
+        // Uma das opcionais, a `intl.locale.requested`, existe sempre, às vezes vazia.
+        let some: Vec<_> = through.keys().filter(|k| !alone.contains_key(*k)).collect();
+        assert!(some.len() == OPTIONAL.len() - 1 && some.iter().all(|k| OPTIONAL.contains(k)), "fora de OPTIONAL: {some:?}");
+    }
+
+    /// O endereço final leva uma assinatura temporária, e aparecia inteiro na mensagem, até quando a conexão caía no meio.
+    #[test]
+    fn erro_ao_baixar_nao_mostra_o_endereco() {
+        let moved = "302 Found\r\nLocation: /arquivo?sig=segredo\r\nContent-Length: 0\r\n\r\n";
+        let failed = |replies: Vec<&'static str>| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/pacote.zip", l.local_addr().unwrap());
+            std::thread::spawn(move || for reply in replies {
+                let (mut s, _) = l.accept().unwrap();
+                let (mut head, mut byte) = (vec![], [0]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    s.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                s.write_all(format!("HTTP/1.1 {}", reply.replacen("\r\n", "\r\nConnection: close\r\n", 1)).as_bytes()).unwrap();
+            });
+            let file = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+            let e = tokio::runtime::Runtime::new().unwrap().block_on(fetch(&reqwest::Client::builder().no_proxy().build().unwrap(), &url, &file, &|_, _| {})).err().unwrap();
+            assert!(!file.exists());
+            format!("{e:#}")
+        };
+        let refused = failed(vec![moved, "403 Forbidden\r\nContent-Length: 0\r\n\r\n"]);
+        assert!(refused.contains("403"), "{refused}");
+        let cut = failed(vec![moved, "206 Partial Content\r\nContent-Range: bytes 0-0/9\r\nContent-Length: 1\r\n\r\nP", moved, "206 Partial Content\r\nContent-Length: 9\r\n\r\nPK"]);
+        for text in [refused, cut] {
+            assert!(!text.contains("segredo") && !text.contains("http://"), "{text}");
+        }
     }
 }

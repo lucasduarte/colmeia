@@ -55,6 +55,23 @@ pub(crate) fn save_link(dir: &Path, s: Option<&Settings>) -> Result<()> {
     }
 }
 
+#[derive(Debug)]
+struct NoFolder;
+impl std::fmt::Display for NoFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t!("diga a pasta depois de --dados"))
+    }
+}
+impl std::error::Error for NoFolder {}
+
+/// Tira `--dados <pasta>` dos argumentos. Depois de `--` vem o pedido da pessoa, que pode conter qualquer coisa.
+pub fn data_dir_in(args: &mut Vec<String>) -> Result<Option<PathBuf>> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let Some(i) = args[..end].iter().position(|a| a == "--dados") else { return Ok(None) };
+    let taken: Vec<String> = args.splice(i..(i + 2).min(end), []).collect();
+    Ok(Some(taken.get(1).ok_or(NoFolder)?.into()))
+}
+
 // Conversa com o app ---------------------------------------------------------
 
 /// Leva uma mensagem MCP ao app. Um aviso não tem resposta.
@@ -75,9 +92,8 @@ pub fn ask(dir: &Path, message: &Value) -> Result<Option<Value>> {
         }
     }
     let mut to = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], link.port)), Duration::from_secs(5)).ok().with_context(closed)?;
-    to.write_all(head.as_bytes())?;
-    to.write_all(b"\r\n")?;
-    to.write_all(&body)?;
+    let sent = [head.as_bytes(), b"\r\n", &body].iter().try_for_each(|part| to.write_all(part));
+    sent.context(t!("a Colmeia fechou no meio do pedido"))?;
     let mut all = vec![];
     to.read_to_end(&mut all).context(t!("a Colmeia fechou no meio do pedido"))?;
     let at = all.windows(4).position(|w| w == b"\r\n\r\n").context(t!("a Colmeia fechou no meio do pedido"))?;
@@ -379,6 +395,31 @@ fn toml(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::{app, block, Temp};
+    use std::{net::TcpListener, sync::Arc, thread::JoinHandle};
+
+    /// Um app de mentira, que atende um pedido só. Devolve a porta e os cabeçalhos que chegaram.
+    fn fake(reply: &str) -> (u16, JoinHandle<String>) {
+        let (l, reply) = (TcpListener::bind("127.0.0.1:0").unwrap(), reply.to_string());
+        let port = l.local_addr().unwrap().port();
+        (port, std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut all, mut buf) = (vec![], [0; 1024]);
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0, "o pedido chegou pela metade");
+                all.extend(&buf[..n]);
+                let Some(at) = all.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8(all[..at].to_vec()).unwrap();
+                let body: usize = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")?.parse().ok()).unwrap();
+                // Fechar antes de ler tudo derrubaria a conexão no lugar de encerrá-la.
+                if all.len() >= at + 4 + body {
+                    s.write_all(reply.as_bytes()).unwrap();
+                    return head;
+                }
+            }
+        }))
+    }
 
     #[test]
     fn argumentos_viram_o_tipo_do_campo() {
@@ -410,5 +451,157 @@ mod tests {
         assert!(!dir.join(LINK).exists(), "o caminho ficou depois de desligar");
         assert!(format!("{:#}", ask(&dir, &json!({})).unwrap_err()).starts_with(&closed()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Liberada aqui, uma ferramenta roda sem a pessoa ver. Uma nova precisa entrar numa das duas listas.
+    #[test]
+    fn so_ver_abrir_e_organizar_dispensam_a_pergunta() {
+        const FREE: [&str; 12] = [
+            "list_profiles", "list_tabs", "read_page", "page_elements", "screenshot", "list_scripts", "list_runs", "open_profile", "close_profile", "navigate",
+            "create_profiles", "update_profile",
+        ];
+        const ASK: [&str; 7] = ["click", "type_text", "press_key", "select_option", "run_javascript", "run_script", "trash_profile"];
+        let (mut listed, mut known) = ([&FREE[..], &ASK[..]].concat(), mcp::names(Access::Full));
+        known.push("trash_profile");
+        (listed.sort(), known.sort());
+        assert_eq!(listed, known);
+        let dir = Temp::new();
+        for a in &ASSISTANTS {
+            let args = session(a, &dir.0, &dir.0.join(a.id), Path::new("C:/app/colmeia-console.exe"), "oi").unwrap();
+            let args: Vec<String> = args.iter().map(|x| x.to_string_lossy().replace(&*dir.0.to_string_lossy(), "")).collect();
+            let each = |form: fn(&str) -> String| FREE.map(form).to_vec();
+            match a.id {
+                "claude" => assert_eq!(args[2..], ["--allowedTools", &each(|t| format!("mcp__colmeia__{t}")).join(","), "--", "oi"]),
+                "codex" => {
+                    let free: Vec<_> = args.iter().filter(|x| x.contains("approv")).cloned().collect();
+                    assert_eq!(free, each(|t| format!("mcp_servers.colmeia.tools.{t}.approval_mode='approve'")));
+                }
+                "copilot" => assert_eq!(args[1..], [format!("--allow-tool={}", each(|t| format!("colmeia({t})")).join(",")), "--interactive=oi".into()]),
+                "antigravity" => {
+                    let file: Value = serde_json::from_slice(&std::fs::read(dir.0.join(a.id).join(".agents/mcp_config.json")).unwrap()).unwrap();
+                    assert_eq!(file["mcpServers"]["colmeia"].as_object().unwrap().keys().collect::<Vec<_>>(), ["args", "command"]);
+                    assert_eq!(args, ["--prompt-interactive=oi"]);
+                }
+                other => panic!("diga aqui como {other} libera uma ferramenta"),
+            }
+            assert!(!ASK.iter().any(|t| args.iter().any(|x| x.contains(t))), "{}: {args:?}", a.id);
+        }
+    }
+
+    #[test]
+    fn a_ponte_dos_assistentes_diz_o_que_houve() {
+        let dir = Temp::new();
+        let link = |port: u16| save_link(&dir.0, Some(&Settings { mcp_enabled: true, api_port: port, mcp_token: "tk".into(), ..Default::default() })).unwrap();
+        // Cada caso troca a porta nos ajustes, e o pedido seguinte já vai para a nova.
+        let say = |reply: &str, message: &Value| {
+            let (port, got) = fake(reply);
+            link(port);
+            let answer = ask(&dir.0, message).map_err(|e| lang::chain(&e));
+            // Se ele não chegou a ligar para a porta nova, o app de mentira esperaria para sempre.
+            let _ = TcpStream::connect(("127.0.0.1", port));
+            (answer, got.join().unwrap())
+        };
+        let plain = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {}});
+        let rpc = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\r\n{answer}");
+        let gone = |text: String| assert!(text.contains("fechou no meio do pedido"), "{text}");
+
+        let (got, head) = say(&rpc("200 OK"), &plain);
+        assert_eq!(got.unwrap().as_ref(), Some(&answer));
+        assert!(head.starts_with("POST /mcp ") && head.contains("Authorization: Bearer tk\r\n") && !head.to_lowercase().contains("mcp-"), "{head}");
+        assert_eq!(say("HTTP/1.1 202 Accepted\r\n\r\n", &plain).0.unwrap(), None);
+        assert_eq!(say(&rpc("404 Not Found"), &plain).0.unwrap().as_ref(), Some(&answer), "um método desconhecido também é resposta");
+        // O token mudou, ou quem atende na porta é outro programa.
+        for other in ["HTTP/1.1 401 Unauthorized\r\n\r\n{\"error\":\"x\"}", "HTTP/1.1 404 Not Found\r\n\r\n"] {
+            assert_eq!(say(other, &plain).0.unwrap_err(), closed(), "{other}");
+        }
+        gone(say("", &plain).0.unwrap_err());
+        gone(say("HTTP/1.1 200 OK\r\nContent-Ty", &plain).0.unwrap_err());
+        assert!(say("HTTP/1.1 200 OK\r\n\r\n{\"jsonrpc\"", &plain).0.unwrap_err().starts_with("resposta inválida"));
+        // Fechou sem nem ler o pedido, que não cabe inteiro no caminho.
+        let shut = TcpListener::bind("127.0.0.1:0").unwrap();
+        link(shut.local_addr().unwrap().port());
+        let closing = std::thread::spawn(move || drop(shut.accept().unwrap()));
+        gone(lang::chain(&ask(&dir.0, &json!({"x": "a".repeat(30_000_000)})).unwrap_err()));
+        closing.join().unwrap();
+        // Na porta 0 nunca há ninguém, e a recusa vem na hora.
+        link(0);
+        assert_eq!(lang::chain(&ask(&dir.0, &plain).unwrap_err()), closed());
+
+        let call = |name: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "_meta": {mcp::VERSION_KEY: "2026-07-28"}}});
+        let (_, head) = say(&rpc("200 OK"), &call("list_tabs"));
+        for line in ["MCP-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call", "Mcp-Name: list_tabs"] {
+            assert!(head.lines().any(|l| l == line), "falta {line}: {head}");
+        }
+        let (_, head) = say(&rpc("200 OK"), &call("x\r\nX-Outro: 1"));
+        assert!(head.contains("Mcp-Method: tools/call") && !head.contains("Mcp-Name") && !head.contains("X-Outro"), "um nome virou cabeçalho: {head}");
+    }
+
+    #[test]
+    fn o_console_conversa_com_o_app_de_verdade() {
+        let (dir, app) = app();
+        block(async {
+            // Outro programa pode pegar a porta entre a escolha e o uso.
+            let mut on = false;
+            for _ in 0..5 {
+                let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+                on = on || app.change_settings(&json!({"mcpEnabled": true, "apiPort": port, "mcpAccess": "write"})).await.is_ok();
+            }
+            assert!(on, "a API não subiu");
+            let home: Arc<Path> = dir.0.as_path().into();
+            let list = async || { let d = home.clone(); tokio::task::spawn_blocking(move || commands(&d)).await.unwrap() };
+            let run = async |name: &'static str, args: &'static [&'static str]| {
+                let d = home.clone();
+                tokio::task::spawn_blocking(move || command(&d, name, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())).await.unwrap()
+            };
+            let say = async |message: Value| { let d = home.clone(); tokio::task::spawn_blocking(move || ask(&d, &message)).await.unwrap().unwrap() };
+
+            let text = list().await.unwrap();
+            assert!(text.contains("  create_profiles\n") && text.contains("name=…") && !text.contains("run_javascript"), "{text}");
+            run("create_profiles", &["name=Loja", "count=2"]).await.unwrap();
+            assert_eq!(app.store.all_profiles().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Loja 1", "Loja 2"]);
+            assert!(run("click", &["selector=a"]).await.unwrap_err().to_string().contains("acima do nível de acesso"));
+
+            let meta = json!({mcp::VERSION_KEY: "2026-07-28"});
+            for params in [json!({"_meta": meta}), json!({"_meta": meta, "name": "list_profiles", "arguments": {}})] {
+                let method = if params["name"].is_null() { "tools/list" } else { "tools/call" };
+                let got = say(json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})).await.unwrap();
+                assert!(got["error"].is_null() && got["id"] == 7 && got["result"]["resultType"] == "complete", "{method}: {got}");
+            }
+            assert_eq!(say(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await, None);
+
+            let token = app.store.settings().unwrap().mcp_token;
+            assert_ne!(app.change_settings(&json!({"mcpToken": ""})).await.unwrap().mcp_token, token);
+            assert!(run("list_profiles", &[]).await.unwrap().contains("Loja 2"), "parou com o token novo");
+            app.change_settings(&json!({"mcpEnabled": false})).await.unwrap();
+            assert!(list().await.unwrap_err().to_string().contains("a Colmeia não respondeu"));
+        });
+    }
+
+    #[test]
+    fn caminho_com_apostrofo_chega_inteiro_ao_codex() {
+        let odd = r"C:\Users\D'Ana\Colmeia";
+        let text = toml(odd);
+        assert_eq!(text, r#""C:\\Users\\D'Ana\\Colmeia""#);
+        assert_eq!(serde_json::from_str::<String>(&text).unwrap(), odd);
+        assert_eq!(toml(r"C:\Users\Ana\Colmeia"), r"'C:\Users\Ana\Colmeia'");
+    }
+
+    #[test]
+    fn a_pasta_de_dados_sai_dos_argumentos_sem_tocar_no_pedido() {
+        let read = |args: &[&str]| {
+            let mut left: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let dir = data_dir_in(&mut left);
+            (dir.map(|d| d.map(|d| d.to_string_lossy().into_owned())).map_err(|e| e.to_string()), left)
+        };
+        let ok = |dir: Option<&str>, left: &[&str]| (Ok(dir.map(String::from)), left.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(read(&["mcp", "--dados", r"D:\x"]), ok(Some(r"D:\x"), &["mcp"]));
+        assert_eq!(read(&["--dados", "x", "abrir", "claude"]), ok(Some("x"), &["abrir", "claude"]));
+        assert_eq!(read(&["abrir", "claude", "--dados", "x", "--", "apague --dados", "--dados", "y"]), ok(Some("x"), &["abrir", "claude", "--", "apague --dados", "--dados", "y"]));
+        assert_eq!(read(&["abrir", "claude", "--", "--dados", "y"]), ok(None, &["abrir", "claude", "--", "--dados", "y"]));
+        assert_eq!(read(&[]), ok(None, &[]));
+        for none in [&["mcp", "--dados"][..], &["abrir", "claude", "--dados", "--", "oi"]] {
+            assert_eq!(read(none).0.unwrap_err(), "diga a pasta depois de --dados", "{none:?}");
+        }
     }
 }

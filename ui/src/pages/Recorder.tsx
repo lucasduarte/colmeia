@@ -1,6 +1,7 @@
 import { Circle, Square, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { plural, t } from '../lang';
+import { firstToRecord, recordable } from '../profiles';
 import { summary } from '../steps';
 import { call, useApp } from '../store';
 import type { Recording, Step } from '../types';
@@ -9,8 +10,8 @@ import { Button, Confirm, Dialog, Field, IconButton } from '../ui';
 export function StartRecording({ onClose }: { onClose: () => void }) {
   const { data, sessions, attempt, open } = useApp();
   const list = data.profiles.filter((p) => !p.deletedAt);
-  const running = new Set(sessions.running.filter((r) => !r.headless).map((r) => r.profileId));
-  const [id, setId] = useState(() => (list.find((p) => running.has(p.id)) ?? list[0])?.id ?? '');
+  const running = recordable(sessions.running);
+  const [id, setId] = useState(() => firstToRecord(list, running));
   const [busy, setBusy] = useState(false);
   // Fechar o diálogo enquanto o perfil abre é desistir de gravar.
   const gone = useRef(false);

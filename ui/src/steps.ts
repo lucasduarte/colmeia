@@ -1,5 +1,5 @@
 import { lang, t } from './lang.ts';
-import type { Condition, Step } from './types';
+import type { Condition, Run, Step } from './types';
 
 type Kind = Step['type'];
 type Block = 'steps' | 'otherwise';
@@ -58,6 +58,14 @@ export const GROUPS: { label: string; steps: Partial<{ [T in Kind]: { label: str
     stop: { label: t('Encerrar'), make: () => ({ type: 'stop', error: false, message: '' }) },
   } },
 ];
+
+/** As teclas de `press` em `automation.rs`. */
+export const KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
+export const COMPARE = { equals: t('é igual a'), differs: t('é diferente de'), contains: t('contém'), lacks: t('não contém'), greater: t('é maior que'), less: t('é menor que'), empty: t('está vazio'), filled: t('não está vazio'), matches: t('combina com a expressão') };
+
+const STATUS = { waiting: t('na fila'), running: t('rodando'), done: t('concluído'), error: t('falhou'), cancelled: t('cancelado'), skipped: t('sem linha na planilha') };
+/** Em que ponto do roteiro um perfil está. Sem passo, ele ainda abre. */
+export const standing = (p: Pick<Run['profiles'][number], 'status' | 'step' | 'row' | 'rows'>) => (p.status === 'running' ? (!p.step ? t('abrindo…') : p.rows > 1 ? t('linha {row} de {rows}, passo {step}', { row: p.row, rows: p.rows, step: p.step }) : t('passo {step}', { step: p.step })) : STATUS[p.status]);
 
 // O `uid` dá a cada passo uma identidade na tela; o núcleo o ignora.
 let last = 0;

@@ -1,7 +1,11 @@
 import { X } from 'lucide-react';
 import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as KeyPress, type ReactNode } from 'react';
 import { lang, locale, t } from './lang';
-import type { Data, Engine } from './types';
+import { kept, nudge, shown, typed, type Limits } from './number';
+import { closesOnEscape } from './pending';
+import type { Engine } from './types';
+
+export { plain } from './lang';
 
 export function Button({ kind = 'plain', icon, children, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: 'plain' | 'primary' | 'danger' | 'ghost'; icon?: ReactNode }) {
   return <button type="button" className={`btn ${kind}`} {...rest}>{icon}{children}</button>;
@@ -30,9 +34,8 @@ export function useModal(onClose: () => void) {
     changed();
     // Num segundo Esc sem clique no meio, o navegador fecha o diálogo mesmo quando a tela recusa: o pedido não chega a ele.
     const press = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || stack.at(-1) !== d) return;
-      // Numa busca com texto, o primeiro Esc é do campo: o navegador o usa para limpar.
-      if (e.target instanceof HTMLInputElement && e.target.type === 'search' && e.target.value) return;
+      const search = e.target instanceof HTMLInputElement && e.target.type === 'search' ? e.target.value : '';
+      if (!closesOnEscape(e, stack.at(-1) === d, search)) return;
       e.preventDefault();
       ask.current();
     };
@@ -92,26 +95,25 @@ export function Toggle({ checked, onChange, label, hint, disabled }: { checked: 
 }
 
 /** Um número que pode ser escrito aos poucos: apagar tudo ou começar por "-" não muda nada até haver um número. */
-export function NumberInput({ value, onChange, min = -Infinity, max = Infinity, whole, step, ...rest }: { value: number; onChange: (v: number) => void; min?: number; max?: number; whole?: boolean } & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max'>) {
+export function NumberInput({ value, onChange, min = -Infinity, max = Infinity, whole, step, ...rest }: { value: number; onChange: (v: number) => void } & Limits & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'min' | 'max'>) {
   // O campo de número do navegador segue a língua do Windows, não a do app, e pode recusar a vírgula: com casas decimais, é um campo comum.
   const decimal = !whole && !Number.isInteger(step);
-  const show = (v: number) => (decimal ? String(v).replace('.', (0.5).toLocaleString(locale())[1]) : String(v));
-  const [text, setText] = useState(show(value));
+  const limits = { min, max, whole };
+  const [text, setText] = useState(shown(value, decimal));
   const [last, setLast] = useState(value);
-  const read = (t: string) => { const n = parseFloat(t.replace(',', '.')); return Number.isNaN(n) ? null : Math.min(max, Math.max(min, whole ? Math.round(n) : n)); };
   if (value !== last) {
     setLast(value);
-    if (read(text) !== value) setText(show(value)); // mudou por fora
+    setText(kept(text, value, limits, decimal));
   }
   const arrows = (e: KeyPress) => {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
-    const n = Math.min(max, Math.max(min, (read(text) ?? value) + (e.key === 'ArrowUp' ? 1 : -1) * +(step ?? 1)));
-    setText(show(n));
+    const n = nudge(text, value, (e.key === 'ArrowUp' ? 1 : -1) * +(step ?? 1), limits);
+    setText(shown(n, decimal));
     if (n !== value) onChange(n);
   };
   return <input {...(decimal ? { inputMode: 'decimal', onKeyDown: arrows } : { type: 'number', min: Number.isFinite(min) ? min : undefined, max: Number.isFinite(max) ? max : undefined, step: step ?? 1 })} {...rest} value={text}
-    onChange={(e) => { setText(e.target.value); const n = read(e.target.value); if (n !== null && n !== value) onChange(n); }} onBlur={(e) => { setText(show(value)); rest.onBlur?.(e); }} />;
+    onChange={(e) => { const next = typed(e.target.value, value, limits); setText(next.text); if (next.value !== value) onChange(next.value); }} onBlur={(e) => { setText(shown(value, decimal)); rest.onBlur?.(e); }} />;
 }
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
@@ -143,16 +145,7 @@ export function Unread({ pages }: { pages: { title: string }[] }) {
 const one = (n: number) => n.toLocaleString(locale(), { maximumFractionDigits: 1 });
 const [KB, MB, GB] = { fr: ['Ko', 'Mo', 'Go'], ru: ['КБ', 'МБ', 'ГБ'] }[lang() as string] ?? ['KB', 'MB', 'GB'];
 export const bytes = (n: number) => (n >= 1e9 ? `${one(n / 1e9)} ${GB}` : n >= 1e6 ? `${one(n / 1e6)} ${MB}` : `${Math.ceil(n / 1e3)} ${KB}`);
-/** Para buscar sem se importar com acentos e maiúsculas. */
-export const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-const RANK: Engine['kind'][] = ['brave', 'chromium', 'edge', 'chrome', 'firefox'];
-/** Motor que o perfil vai usar. Mesma regra de `engines::resolve` no núcleo. */
-export function engineFor({ engines, missingEngines, settings }: Data, id: string | null): Engine | undefined {
-  if (id) return engines.find((e) => e.id === id);
-  const here = engines.filter((e) => !missingEngines.includes(e.id));
-  return here.find((e) => e.id === settings.defaultEngineId) ?? here.sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind))[0];
-}
 export const engineName = (e: Engine) => `${e.name} ${e.version.split('.')[0]}`;
 
 /** Só redesenha quando muda algo de `on`, que lista tudo o que `draw` usa. Para listas de centenas de linhas. */

@@ -12,7 +12,11 @@ const PICK: &str = include_str!("pick.js");
 
 /// O que escolhe um seletor para um elemento. Pelo texto, ele sai com o prefixo da língua; os dois valem em qualquer uma.
 pub fn pick() -> String {
-    if lang::current() == lang::Lang::Pt { PICK.into() } else { PICK.replace("`texto=", "`text=") }
+    pick_in(lang::current())
+}
+
+fn pick_in(lang: lang::Lang) -> String {
+    if lang == lang::Lang::Pt { PICK.into() } else { PICK.replace("`texto=", "`text=") }
 }
 const WORLD: &str = "colmeia-roteiro";
 /// Quadro dentro de quadro. Mais fundo que isso só uma página que inclui a si mesma.
@@ -135,5 +139,24 @@ impl Session {
             name += " >> ";
         }
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Com o app em outra língua, o seletor saía em português. O prefixo é o texto entre a aspa e o igual, seja qual for a aspa: assim
+    /// também se vê uma troca que não achou o que trocar.
+    #[test]
+    fn o_seletor_pelo_texto_sai_na_lingua_do_app() {
+        let prefix = regex::Regex::new("[`'\"](texto|text)=").unwrap();
+        // O localizador lê os dois em qualquer língua.
+        assert!(FIND.contains("/^(texto|text)=/"));
+        for lang in lang::ALL {
+            let (script, wanted) = (pick_in(lang), if lang == lang::Lang::Pt { "texto" } else { "text" });
+            let written: Vec<_> = prefix.captures_iter(&script).map(|c| c[1].to_string()).collect();
+            assert!(!written.is_empty() && written.iter().all(|w| w == wanted), "{lang:?}: {written:?}");
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::{
     bar::{self, Bubble, Click, Spot, Tap, Walk},
+    cdp,
     games::{window_id, window_of},
     model::{AppEvent, SyncOptions},
     reach::{pick, Place, FIND},
@@ -573,6 +574,31 @@ impl Balloon {
     fn is_open(&self) -> bool {
         bar::bubbles(self.window).iter().any(|w| !self.before.iter().any(|b| b.window == *w))
     }
+
+    /// Como ele se fechou. Sozinho, só o de uma extensão, ao terminar: nas outras janelas ela pode ainda não ter terminado.
+    /// O mesmo item escolhido de novo num menu não fecha nada: é outro pedido.
+    fn is_closed_by(&self, spot: &Spot) -> bool {
+        self.seen && !spot.is_menu_item() && self.spot.is_same(spot)
+    }
+
+    fn folded(&self) -> Folded {
+        if self.popup && !self.left { Folded::Itself } else { Folded::Balloon }
+    }
+}
+
+/// Se é um item do menu de um botão que não se repete, como o de três pontos ou uma pasta de favoritos: as outras nem o abriram. `menu` e
+/// `balloon`: há um aberto que elas também têm.
+fn is_foreign(spot: &Spot, menu: bool, balloon: bool) -> bool {
+    spot.inside && spot.menus > 0 && !menu && !balloon
+}
+
+/// Se é o segundo clique de um duplo em recarregar, que o navegador ignora; aqui ele viraria o de parar. `last` é o último que valeu.
+fn reload_again(last: &mut Option<Instant>, now: Instant, double: Duration, stops: bool) -> bool {
+    if last.is_some_and(|t| now.saturating_duration_since(t) < double) {
+        return true;
+    }
+    *last = (!stops).then_some(now);
+    false
 }
 
 /// O menu que o botão direito abre na página da principal: o clique repetido o abre também nas outras.
@@ -690,7 +716,9 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
         for (f, queue) in &queues {
             // O mesmo roteiro rodando nas duas janelas já faz tudo em cada uma; repetir faria em dobro.
             let twice = master.is_automated() && f.session.is_automated();
-            if !f.out.load(Relaxed) && !twice {
+            // Quem saiu ainda recebe o que solta uma tecla ou um botão: pode ter saído com ele apertado.
+            let up = matches!(action, Action::Key { down: false, .. } | Action::Mouse { kind: "mouseReleased", .. });
+            if (up || !f.out.load(Relaxed)) && !twice {
                 let _ = queue.send(action.clone());
             }
         }
@@ -721,8 +749,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                 if !active() || !(options.mouse || options.urls && walk.is_some()) {
                     continue;
                 }
-                // O menu de um botão que não se repete, como o de três pontos ou uma pasta de favoritos: as outras nem o abriram.
-                if click.spot.inside && click.spot.menus > 0 && menu.is_none() && balloon.is_none() {
+                if is_foreign(&click.spot, menu.is_some(), balloon.is_some()) {
                     continue;
                 }
                 if click.spot.is_menu_item() {
@@ -742,7 +769,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                 }
                 let Click { spot, window, before, .. } = click;
                 // Clicar de novo no botão de um balão aberto só o fecha.
-                if balloon.as_ref().is_some_and(|b| b.seen && b.spot.is_same(&spot)) {
+                if balloon.as_ref().is_some_and(|b| b.is_closed_by(&spot)) {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     if balloon.take_if(|b| !b.is_open()).is_some() {
                         tell(Action::Fold { page: current, what: Folded::Balloon });
@@ -750,12 +777,8 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                     }
                 }
                 let stops = walk == Some(Walk::Reload) && under.as_ref().is_some_and(|u| u.busy);
-                if walk == Some(Walk::Reload) {
-                    // O navegador ignora o segundo clique de um duplo; aqui ele viraria o de parar.
-                    if reloaded.is_some_and(|t| t.elapsed() < bar::double_click()) {
-                        continue;
-                    }
-                    reloaded = (!stops).then(Instant::now);
+                if walk == Some(Walk::Reload) && reload_again(&mut reloaded, Instant::now(), bar::double_click(), stops) {
+                    continue;
                 }
                 // A página que ainda abria quando a aba veio à frente não avisou: o botão agiria na aba errada.
                 if let Some(u) = under.filter(|_| !spot.inside) {
@@ -817,7 +840,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
                 } else if b.seen && (recent(b.used, 2) || recent(again, 2)) {
                     continue;
                 } else if b.seen {
-                    let what = if b.popup && !b.left { Folded::Itself } else { Folded::Balloon };
+                    let what = b.folded();
                     balloon = None;
                     if active() {
                         tell(Action::Fold { page: current, what });
@@ -853,7 +876,7 @@ async fn run(master: Arc<Session>, followers: Vec<Arc<Follower>>, control: Arc<C
         let mut used: Option<String> = None;
         let action = match ev {
             PageEvent::Input { session, payload } => {
-                let Ok(mut v) = serde_json::from_str::<Value>(&payload) else { continue };
+                let Ok(mut v) = cdp::read(&payload) else { continue };
                 if v["t"] == "nolink" {
                     links.pop();
                     continue;
@@ -1075,6 +1098,8 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
     // Enquanto o botão está apertado: quem recebe o mouse e quanto o elemento está deslocado nesta janela.
     let mut hold: Option<(String, f64, f64)> = None;
     let mut pressed = false;
+    // As teclas apertadas nesta janela.
+    let mut keys = HashSet::new();
     // Se o último clique na barra foi repetido aqui.
     let mut done = false;
     // O balão que não abriu aqui: o resto do que for feito nele também não é repetido. Vazio: nenhum abre.
@@ -1096,9 +1121,14 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
                 tokio::time::sleep(Duration::from_millis(min + vars::random(max - min + 1))).await;
             }
         }
-        // Fora do sincronizador, do que estava na fila só sai o que solta uma tecla ou um botão ainda apertado.
+        // Fora do sincronizador só passa o que solta uma tecla ou um botão ainda apertado aqui.
+        let frees = match &action {
+            Action::Key { down: false, ev, .. } => keys.remove(&ev["c"].to_string()),
+            Action::Mouse { kind: "mouseReleased", .. } => pressed,
+            _ => false,
+        };
         let out = follower.out.load(Relaxed);
-        if out && !matches!(action, Action::Key { down: false, .. }) && !(matches!(action, Action::Mouse { kind: "mouseReleased", .. }) && pressed) {
+        if out && !frees {
             continue;
         }
         if matches!(action, Action::Mouse { kind: "mouseReleased", .. } | Action::Key { down: true, .. }) {
@@ -1259,6 +1289,9 @@ async fn follow(follower: Arc<Follower>, control: Arc<Control>, mut rx: mpsc::Un
                 let _ = f.cdp.send("Input.dispatchMouseEvent", p, to);
             }
             Action::Key { down, ev, .. } => {
+                if down {
+                    keys.insert(ev["c"].to_string());
+                }
                 let _ = f.cdp.send("Input.dispatchKeyEvent", key_event(&ev, down), sid);
             }
             Action::Text { text, .. } => type_text(&f, &page.session_id, &text),
@@ -1418,6 +1451,7 @@ pub async fn type_slowly(s: &Session, sid: &str, text: &str, delay_ms: u64) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{cdp::{self, fake::Browser}, session::fake};
 
     #[test]
     fn o_que_ja_estava_no_historico() {
@@ -1532,5 +1566,205 @@ mod tests {
         assert_eq!(behind(&[page("link", true)], 0, 0), None);
         // Ver a aba sobrando não depende de repetir abas.
         assert!(allowed(&Action::LeaveTab { page: 1, left: 1 }, &SyncOptions { tabs: false, ..Default::default() }));
+    }
+
+    /// Uma janela com um navegador de mentira, que só conta o tamanho da página.
+    async fn window() -> (Browser, Arc<Session>) {
+        let size = json!({"cssLayoutViewport": {"clientWidth": 1000, "clientHeight": 500}});
+        let (browser, cdp, _) = cdp::fake::open(move |ask| (ask["method"] == "Page.getLayoutMetrics").then(|| size.clone())).await;
+        (browser, fake::session(cdp, "".as_ref(), vec![fake::page("a", "https://a.com/", None)]).0)
+    }
+
+    fn follower(session: Arc<Session>) -> Arc<Follower> {
+        Arc::new(Follower { session, out: Default::default(), orphans: Default::default(), linked: Default::default(), focused: Default::default(), opened: Default::default(), pressed: Default::default() })
+    }
+
+    /// Uma tecla apertada na principal. Só volta depois de o sincronizador ter decidido o que fazer com ela.
+    async fn press(events: &broadcast::Sender<PageEvent>, key: &str) {
+        events.send(PageEvent::Input { session: "a".into(), payload: json!({"t": "key", "k": key, "c": key, "m": 0}).to_string() }).unwrap();
+        read(events).await;
+    }
+
+    async fn read(events: &broadcast::Sender<PageEvent>) {
+        while !events.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// As próximas teclas que chegaram à outra janela.
+    async fn next_keys<const N: usize>(browser: &mut Browser) -> [String; N] {
+        let mut keys = [const { String::new() }; N];
+        for key in &mut keys {
+            while key.is_empty() {
+                let ask = browser.next().await;
+                if ask["method"] == "Input.dispatchKeyEvent" {
+                    *key = ask["params"]["key"].as_str().unwrap().into();
+                }
+            }
+        }
+        keys
+    }
+
+    /// O roteiro já clica em cada uma das duas, e o sincronizador clicava de novo na segunda.
+    #[tokio::test]
+    async fn roteiro_nas_duas_janelas_nao_e_repetido() {
+        let ((_one, master), (mut two, other)) = (window().await, window().await);
+        let (f, (_taps, tapped)) = (follower(other.clone()), mpsc::unbounded_channel());
+        let running = tokio::spawn(run(master.clone(), vec![f.clone()], Default::default(), master.events.subscribe(), tapped, Default::default()));
+        press(&master.events, "nenhum roteiro").await;
+        let first = master.automate();
+        press(&master.events, "só na principal").await;
+        let second = other.automate();
+        press(&master.events, "nas duas").await;
+        drop(first);
+        press(&master.events, "só na outra").await;
+        drop(second);
+        f.out.store(true, Relaxed);
+        press(&master.events, "fora do sincronizador").await;
+        f.out.store(false, Relaxed);
+        press(&master.events, "de volta").await;
+        assert_eq!(next_keys(&mut two).await, ["nenhum roteiro", "só na principal", "só na outra", "de volta"]);
+        running.abort();
+    }
+
+    /// O que soltava a tecla nem chegava à fila de quem tinha saído, e ela ficava apertada lá para sempre.
+    #[tokio::test]
+    async fn tecla_apertada_ao_sair_e_solta() {
+        let ((_one, master), (mut two, other), (_taps, tapped)) = (window().await, window().await, mpsc::unbounded_channel());
+        let f = follower(other);
+        let running = tokio::spawn(run(master.clone(), vec![f.clone()], Default::default(), master.events.subscribe(), tapped, Default::default()));
+        let up = async |key: &str| {
+            master.events.send(PageEvent::Input { session: "a".into(), payload: json!({"t": "keyup", "k": key, "c": key, "m": 0}).to_string() }).unwrap();
+            read(&master.events).await;
+        };
+        press(&master.events, "w").await;
+        assert_eq!(next_keys(&mut two).await, ["w"]);
+        f.out.store(true, Relaxed);
+        // As teclas de depois não são para ela, nem ao soltar.
+        press(&master.events, "x").await;
+        up("x").await;
+        up("w").await;
+        assert_eq!(next_keys(&mut two).await, ["w"], "soltou a tecla");
+        f.out.store(false, Relaxed);
+        press(&master.events, "y").await;
+        assert_eq!(next_keys(&mut two).await, ["y"]);
+        running.abort();
+    }
+
+    /// Voltar pelo menu da página duas vezes seguidas só voltava uma nas outras janelas: a segunda parecia fechar um balão.
+    #[test]
+    fn o_mesmo_item_do_menu_vale_de_novo() {
+        let on = |class: &str| Balloon { spot: Click::on(class).spot, window: 0, before: vec![], since: Instant::now(), seen: true, popup: false, left: false, used: None, front: None };
+        assert!(on("ToolbarActionView").is_closed_by(&Click::on("ToolbarActionView").spot), "o botão de um balão aberto só o fecha");
+        assert!(!on("MenuItemView").is_closed_by(&Click::on("MenuItemView").spot));
+    }
+
+    /// Tirada com o botão apertado, ela ficava com ele preso; ou então recebia também os cliques que ainda estavam na fila.
+    #[tokio::test]
+    async fn quem_saiu_so_recebe_o_que_solta() {
+        let (mut browser, session) = window().await;
+        let (f, (queue, waiting)) = (follower(session.clone()), mpsc::unbounded_channel());
+        let following = tokio::spawn(follow(f.clone(), Default::default(), waiting));
+        let mouse = |kind, b: i64| Action::Mouse { at: At::Tab(0), kind, x: 0.5, y: 0.5, ev: json!({"b": b, "bs": 1, "n": 1, "m": 0}) };
+        let key = |down, k: &str| Action::Key { at: At::Tab(0), down, ev: json!({"k": k, "c": k, "m": 0}) };
+        let input = |all: Vec<Value>| {
+            let all = all.into_iter().filter(|a| !["Page.getLayoutMetrics", "Emulation.setFocusEmulationEnabled"].contains(&a["method"].as_str().unwrap()));
+            all.map(|a| format!("{} {}", a["params"]["type"].as_str().or(a["method"].as_str()).unwrap(), a["params"]["key"].as_str().or(a["params"]["button"].as_str()).unwrap_or(""))).collect::<Vec<_>>()
+        };
+        for a in [mouse("mousePressed", 0), key(true, "w")] {
+            queue.send(a).unwrap();
+        }
+        // Só sai depois de as duas terem chegado.
+        let mut before = vec![];
+        while before.last().is_none_or(|a: &Value| a["method"] != "Input.dispatchKeyEvent") {
+            before.push(browser.next().await);
+        }
+        assert_eq!(input(before), ["mousePressed left", "rawKeyDown w"]);
+        f.out.store(true, Relaxed);
+        let at = At::Tab(0);
+        for a in [
+            mouse("mouseMoved", 0), mouse("mouseWheel", 0), key(true, "x"), Action::Text { at: at.clone(), text: "oi".into() }, Action::Choose { at, selector: "#s".into(), value: "1".into() },
+            mouse("mouseReleased", 0), mouse("mouseReleased", 0), mouse("mousePressed", 0), mouse("mouseReleased", 0), Action::Navigate { page: 0, url: "https://b.com/".into(), again: false }, Action::Open, Action::Show { page: 0 }, key(false, "w"),
+        ] {
+            queue.send(a).unwrap();
+        }
+        drop(queue);
+        following.await.unwrap();
+        assert_eq!(input(browser.so_far(&session.cdp).await), ["mouseReleased left", "keyUp w"]);
+    }
+
+    /// O aviso de que o app terminou de agir podia se perder, e nada mais era repetido até religar o sincronizador.
+    #[tokio::test]
+    async fn o_sincronizador_nao_fica_calado_para_sempre() {
+        let ((_one, master), (mut two, other), (_taps, tapped)) = (window().await, window().await, mpsc::unbounded_channel());
+        let (control, (events, heard)) = (Arc::new(Control::default()), broadcast::channel(4));
+        let running = tokio::spawn(run(master, vec![follower(other)], control.clone(), heard, tapped, Default::default()));
+        let quiet = |to: &broadcast::Sender<PageEvent>| {
+            control.quiet.fetch_add(1, Relaxed);
+            Quiet(control.clone(), to.clone(), Instant::now())
+        };
+        let app = quiet(&events);
+        press(&events, "do app").await;
+        drop(app);
+        press(&events, "depois do app").await;
+        // O app pode estar agindo por dois pedidos ao mesmo tempo.
+        let (first, second) = (quiet(&events), quiet(&events));
+        drop(first);
+        press(&events, "do segundo").await;
+        drop(second);
+        press(&events, "depois dos dois").await;
+        assert_eq!(next_keys(&mut two).await, ["depois do app", "depois dos dois"]);
+        // Ninguém ouviu que ele terminou.
+        let (nobody, _) = broadcast::channel(1);
+        drop(quiet(&nobody));
+        press(&events, "depois de ninguém ouvir").await;
+        assert_eq!(next_keys(&mut two).await, ["depois de ninguém ouvir"]);
+        // Avisos demais, e o do fim se perdeu.
+        let flood = || (0..5).for_each(|_| drop(events.send(PageEvent::Title)));
+        drop(quiet(&events));
+        flood();
+        press(&events, "depois de perder avisos").await;
+        assert_eq!(next_keys(&mut two).await, ["depois de perder avisos"]);
+        // O mesmo, com os avisos lidos por um clique num item de menu.
+        let mut heard = events.subscribe();
+        drop(quiet(&events));
+        flood();
+        running.abort();
+        copies(&Click::on("MenuItemView"), &mut heard, &mut VecDeque::new(), &control).await;
+        assert_eq!(control.quiet.load(Relaxed) + control.leaving.load(Relaxed), 0);
+    }
+
+    /// O balão de um login se fecha sozinho na principal quando termina, e levava o das outras no meio do login delas.
+    #[test]
+    fn balao_que_se_fecha_sozinho_da_tempo_aos_outros() {
+        let folded = |popup, left| Balloon { spot: Click::on("ToolbarActionView").spot, window: 0, before: vec![], since: Instant::now(), seen: true, popup, left, used: None, front: None }.folded();
+        assert_eq!(folded(true, false), Folded::Itself);
+        assert_eq!(folded(true, true), Folded::Balloon, "a pessoa clicou fora dele");
+        assert_eq!([folded(false, false), folded(false, true)], [Folded::Balloon; 2], "os do navegador não têm o que terminar");
+    }
+
+    /// O item de um menu que só a principal abriu era procurado na barra das outras, e outro botão era apertado.
+    #[test]
+    fn item_de_um_menu_que_nao_se_repete_fica_so_na_principal() {
+        let item = Click::on("MenuItemView").spot;
+        let but = |change: fn(&mut Spot)| { let mut s = item.clone(); change(&mut s); s };
+        assert!(is_foreign(&item, false, false));
+        assert!(!is_foreign(&item, true, false), "o do botão direito, que elas também abriram");
+        assert!(!is_foreign(&item, false, true), "o de um balão que elas também têm");
+        // Um botão da barra vale mesmo com um menu desses aberto, e o de um balão que não é menu também.
+        assert!(!is_foreign(&but(|s| s.inside = false), false, false));
+        assert!(!is_foreign(&but(|s| s.menus = 0), false, false));
+    }
+
+    /// Nas outras, o segundo clique caía no botão de parar, e a página ficava em branco.
+    #[test]
+    fn duplo_clique_em_recarregar_nao_vira_parar() {
+        let (mut last, start, double) = (None, Instant::now(), Duration::from_millis(500));
+        let mut again = |ms, stops| reload_again(&mut last, start + Duration::from_millis(ms), double, stops);
+        assert!(!again(0, false), "o primeiro recarrega");
+        assert!(again(200, true) && again(499, false), "o botão já é o de parar, mas a pessoa só quis recarregar");
+        assert!(!again(900, true), "um clique à parte é mesmo para parar");
+        assert!(!again(1000, false), "e recarregar logo depois de parar vale");
+        assert!(again(1100, true));
     }
 }

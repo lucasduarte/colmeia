@@ -372,6 +372,11 @@ impl<R: Read> Read for Exact<R> {
 
 /// Exige que nenhum perfil esteja aberto.
 pub fn restore(store: &Store, file: &Path, password: &str, mode: RestoreMode) -> Result<RestoreInfo> {
+    restore_with(store, file, password, mode, vault::flush_left)
+}
+
+/// `flush` só muda nos testes, para ver em que momento os arquivos vão ao disco.
+fn restore_with(store: &Store, file: &Path, password: &str, mode: RestoreMode, flush: impl FnOnce(&[PathBuf]) -> Result<Vec<PathBuf>>) -> Result<RestoreInfo> {
     store.ready()?;
     // A anotação da anterior seria trocada pela desta, e o que ela tirou do lugar não voltaria mais.
     settle(store).context(t!("a restauração anterior parou no meio e ainda não pôde ser desfeita"))?;
@@ -380,7 +385,7 @@ pub fn restore(store: &Store, file: &Path, password: &str, mode: RestoreMode) ->
     // Os perfis podem ficar em outro disco: o que chega é extraído em cada um, para depois só mudar de nome.
     let staging = [store.dir().join(&name), store.profiles_dir().join(&name)];
     // Tudo é extraído e conferido antes de tocar nos dados atuais.
-    let result = extract(file, password, &staging).and_then(|(data, refused)| Ok(RestoreInfo { refused, ..apply(store, data, mode, &staging)? }));
+    let result = extract(file, password, &staging, flush).and_then(|(data, refused)| Ok(RestoreInfo { refused, ..apply(store, data, mode, &staging)? }));
     // Se ela não pôde ser desfeita, parte do que volta ao lugar ainda está aqui.
     if !store.dir().join(UNDO).exists() {
         staging.iter().for_each(|dir| drop(fs::remove_dir_all(dir)));
@@ -777,7 +782,7 @@ fn merge(store: &Store, mut data: Data, [staging, incoming]: &[PathBuf; 2], old:
     Ok(RestoreInfo { added, kept, trashed, partial: false, previous: old.map(both), schedules, schedules_on, settings: old.is_some() && data.settings.is_some(), missing_engines: missing, refused: vec![] })
 }
 
-fn extract(file: &Path, password: &str, [staging, incoming]: &[PathBuf; 2]) -> Result<(Data, Vec<String>)> {
+fn extract(file: &Path, password: &str, [staging, incoming]: &[PathBuf; 2], flush: impl FnOnce(&[PathBuf]) -> Result<Vec<PathBuf>>) -> Result<(Data, Vec<String>)> {
     let opened = Opener::new(BufReader::new(File::open(file)?), MAGIC, |salt| derive(password, salt))?;
     let (mut list, mut files, mut refused) = (vec![], vec![], vec![]);
     // O que é secreto nunca chega ao disco em texto puro, nem de passagem.
@@ -806,7 +811,7 @@ fn extract(file: &Path, password: &str, [staging, incoming]: &[PathBuf; 2]) -> R
     })?;
     // Antes de o banco dizer que voltaram: se a luz acabasse com eles só na memória, os perfis abririam sem os dados.
     // Um arquivo que o antivírus tirou não pode impedir o resto de voltar.
-    refused.extend(vault::flush_left(&files)?);
+    refused.extend(flush(&files)?);
     ensure!(!list.is_empty(), "backup incompleto");
     let list: Value = serde_json::from_slice(&list)?;
     let no_language = list["settings"]["language"].is_null();
@@ -1674,6 +1679,82 @@ mod tests {
             let (mut data, mut out) = (Exact { inner: Bad(has), left: 10, short: false }, vec![]);
             data.read_to_end(&mut out).unwrap();
             assert_eq!((out.len(), data.short), (10, short));
+        }
+    }
+
+    /// Presos por outro programa ou de outro Windows, eles ficavam de fora de um backup que se dizia completo.
+    #[test]
+    fn cookies_presos_deixam_o_backup_incompleto() {
+        let t = Temp::new();
+        let s = Store::open(&t.0).unwrap();
+        s.save_profile(&Profile { id: "p1".into(), name: "Um".into(), ..Default::default() }).unwrap();
+        let cookies = s.profile_dir("p1").join("cookies.bin");
+        secret::write_file(&cookies, b"[]").unwrap();
+        let partial = || create(&s, &t.0.join("backups/t.colmeia"), PW, None, &HashSet::new(), |_, _| {}).unwrap().partial;
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&cookies).unwrap();
+        assert_eq!(partial(), ["Um"], "presos");
+        drop(held);
+        assert!(partial().is_empty(), "soltos");
+        fs::write(&cookies, b"cifrados por outro windows").unwrap();
+        assert_eq!(partial(), ["Um"], "de outro Windows");
+        fs::remove_file(&cookies).unwrap();
+        assert!(partial().is_empty(), "um perfil sem cookies não está incompleto");
+    }
+
+    /// Com os arquivos ainda só na memória, uma queda de luz deixava perfis sem os dados.
+    #[test]
+    fn o_banco_so_muda_com_os_arquivos_no_disco() {
+        let (a, b) = (Temp::new(), Temp::new());
+        let (src, dst) = (Store::open(&a.0).unwrap(), Store::open(&b.0).unwrap());
+        src.save_profile(&Profile { id: "p1".into(), name: "Um".into(), ..Default::default() }).unwrap();
+        src.save_extension(&Extension { id: "e1".into(), name: "E".into(), ..Default::default() }).unwrap();
+        write(src.profile_dir("p1").join("data-brave/Default/Cookies"), b"x");
+        write(src.profile_dir("p1").join("data-brave/Default/History"), b"x");
+        write(src.extension_dir("e1").join("manifest.json"), b"{}");
+        let file = a.0.join("backups/t.colmeia");
+        create(&src, &file, PW, None, &HashSet::new(), |_, _| {}).unwrap();
+
+        let blank = || dst.all_profiles().unwrap().is_empty() && dst.extensions().unwrap().is_empty();
+        let half = || [&b.0, &b.0.join("profiles")].iter().flat_map(|d| fs::read_dir(d).unwrap().flatten()).any(|e| e.file_name().to_string_lossy().starts_with(STAGING));
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            let refused = restore_with(&dst, &file, PW, mode, |_| bail!("disco cheio")).expect_err("não esperou os arquivos chegarem ao disco");
+            assert!(refused.to_string().contains("disco cheio") && blank() && !dst.profile_dir("p1").exists() && !half(), "{refused:#}");
+        }
+        let mut seen = vec![];
+        let info = restore_with(&dst, &file, PW, RestoreMode::Merge, |files| {
+            assert!(blank() && files.iter().all(|f| f.is_file()), "o banco mudou antes");
+            seen = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            vault::flush_left(files)
+        }).unwrap();
+        seen.sort();
+        assert_eq!(seen, ["Cookies", "History", "manifest.json"]);
+        assert!(info.added == 1 && dst.profile_dir("p1").join("data-brave/Default/Cookies").exists() && dst.extension_dir("e1").join("manifest.json").exists() && !half());
+    }
+
+    /// Voltava com uma pasta vazia, que depois passava por dados de verdade.
+    #[test]
+    fn perfil_que_nunca_abriu_volta_sem_pasta() {
+        let (a, b) = (Temp::new(), Temp::new());
+        let (src, dst) = (Store::open(&a.0).unwrap(), Store::open(&b.0).unwrap());
+        src.save_profile(&Profile { id: "p1".into(), name: "Um".into(), ..Default::default() }).unwrap();
+        let file = a.0.join("backups/t.colmeia");
+        assert!(create(&src, &file, PW, None, &HashSet::new(), |_, _| {}).unwrap().partial.is_empty());
+        restore(&dst, &file, PW, RestoreMode::Merge).unwrap();
+        let p = dst.profile("p1").unwrap();
+        assert!(p.name == "Um" && !p.restore_cookies && !dst.profile_dir("p1").exists());
+    }
+
+    /// Aparecia um erro em inglês, ou “senha incorreta”.
+    #[test]
+    fn arquivo_que_nao_e_backup_diz_isso() {
+        let t = Temp::new();
+        let s = Store::open(&t.0).unwrap();
+        let f = t.0.join("backups/outro.colmeia");
+        for (bytes, wanted) in [(&b""[..], "este arquivo está vazio, ou não foi feito pela Colmeia"), (b"abc", "este arquivo está vazio, ou não foi feito pela Colmeia"), (b"qualquer outro arquivo de tamanho razoavel", "este arquivo não foi feito pela Colmeia")] {
+            fs::write(&f, bytes).unwrap();
+            for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+                assert_eq!(format!("{:#}", restore(&s, &f, PW, mode).unwrap_err()), wanted);
+            }
         }
     }
 }

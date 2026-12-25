@@ -144,6 +144,12 @@ async fn fields(engine: &str) {
         {"type": "setVar", "name": "velho", "value": "da volta anterior"},
         {"type": "eval", "code": "return null", "name": "velho"},
         {"type": "eval", "code": "return [vars.velho, nome.value, data.value, hora.value, cor.value, cidade.value, location.hash]", "name": "valores"},
+        // Um passo que falha não deixa o valor da volta anterior: o roteiro escreveria o dado de outra pessoa.
+        {"type": "setVar", "name": "v1", "value": "velho"}, {"type": "setVar", "name": "v2", "value": "velho"}, {"type": "setVar", "name": "v3", "value": "velho"},
+        {"type": "eval", "code": "throw 1", "name": "v1", "optional": true},
+        {"type": "extract", "selector": "div[", "name": "v2", "optional": true},
+        {"type": "totp", "secret": "189", "name": "v3", "optional": true},
+        {"type": "eval", "code": "return [vars.v1, vars.v2, vars.v3]", "name": "falhos"},
         {"type": "scroll", "y": 900}, {"type": "scroll", "y": 900},
         {"type": "eval", "code": "return [scrollY, log]", "name": "fim"},
     ])).await;
@@ -151,12 +157,13 @@ async fn fields(engine: &str) {
     assert_eq!(p.data["valores"], json!(["", "Ana", "2026-12-26", "14:30", "#ff8800", "Olinda", "#foi"]));
     assert_eq!((&p.data["escondido"], &p.data["relativo"], &p.data["fim"][0]), (&json!("sim"), &json!("B"), &json!(1800)));
     assert_eq!((&p.data["semSeta"], &p.data["filho"]), (&json!("B"), &json!("B")));
+    assert_eq!(p.data["falhos"], json!(["", "", ""]));
     let log = p.data["fim"][1].to_string();
     for want in ["tecla Escape", "\"tarde\"", "\"coberto\"", "data 2026-12-25"] {
         assert!(log.contains(want), "falta {want} em {log}");
     }
     println!("{:?}", p.log);
-    assert!(p.log.len() == 2 && p.log[0].contains("#preso estava embaixo de <div#capa>") && p.log[1].contains("“ontem” não serve para este campo"), "{:?}", p.log);
+    assert!(p.log.len() == 5 && p.log[0].contains("#preso estava embaixo de <div#capa>") && p.log[1].contains("“ontem” não serve para este campo"), "{:?}", p.log);
 
     // O que não tem conserto falha com o motivo, e um valor antigo não passa por novo. Cada um espera 15 segundos: vão juntos, um por perfil.
     let mut ids = vec![id.clone()];
@@ -192,6 +199,35 @@ async fn campos_edge() { fields("edge").await }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn campos_firefox() { fields("firefox").await }
+
+/// Um roteiro que começava abrindo uma aba não contava a primeira: a `#1` era a que ele abriu, e voltar para a do perfil dava erro.
+async fn starts_with_a_tab(engine: &str) {
+    let e = env().await;
+    let at = |path: &str| format!("http://127.0.0.1:{}/{path}", e.port);
+    let id = e.app.create_profiles(Profile { start_urls: vec![at("a"), at("outra")], ..profile(engine, "Abas") }, 1).unwrap().remove(0).id;
+    let here = |name: &str| json!({"type": "eval", "code": "return location.pathname", "name": name});
+    let to = |target: &str| json!({"type": "switchTab", "target": target});
+    let s = e.app.open(&id, OpenWith::default()).await.unwrap();
+    for path in ["/a", "/outra"] { tab(&s, path).await; }
+    // Qual das duas fica à frente depende do motor.
+    let front = async || if s.active_page().await.unwrap().url.ends_with("/a") { ("/a", "/outra") } else { ("/outra", "/a") };
+    let (first, _) = front().await;
+    let p = run(&e, &id, json!([{"type": "openTab", "url": at("b")}, here("nova"), to("#1"), here("primeira"), to("#2"), here("segunda"), {"type": "closeTab"}, here("de volta")])).await;
+    assert_eq!((p.status.as_str(), p.message.as_str()), ("done", ""), "{p:?}");
+    assert_eq!(p.data, json!({"nova": "/b", "primeira": first, "segunda": "/b", "de volta": first}));
+    // Começar trocando de aba também conta a em que o perfil estava.
+    let (first, other) = front().await;
+    let p = run(&e, &id, json!([to(other), here("outra"), to("#1"), here("primeira")])).await;
+    assert_eq!((p.status.as_str(), p.message.as_str()), ("done", ""), "{p:?}");
+    assert_eq!(p.data, json!({"outra": other, "primeira": first}));
+    e.app.close_all().await;
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn roteiro_que_comeca_abrindo_uma_aba_conta_a_primeira_brave() { starts_with_a_tab("brave").await }
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn roteiro_que_comeca_abrindo_uma_aba_conta_a_primeira_firefox() { starts_with_a_tab("firefox").await }
 
 /// Uma página que demora a responder não pode ser confundida com a anterior.
 async fn slow_page(engine: &str) {
@@ -346,6 +382,10 @@ async fn quadros_leve() { frames("leve").await }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn campos_leve() { fields("leve").await }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn roteiro_que_comeca_abrindo_uma_aba_conta_a_primeira_leve() { starts_with_a_tab("leve").await }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]

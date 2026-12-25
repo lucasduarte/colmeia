@@ -1,7 +1,9 @@
 import { Puzzle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { call } from './store';
-import type { Extension, Profile } from './types';
+import type { Extension } from './types';
+
+export { hasExtension } from './extension';
 
 const icons = new Map<string, Promise<string | null>>();
 
@@ -16,9 +18,4 @@ export function ExtensionIcon({ e }: { e: Extension }) {
     return () => { here = false; };
   }, [key, e.id]);
   return <span className="ext-icon" aria-hidden>{src ? <img src={src} alt="" onError={() => setSrc(null)} /> : <Puzzle size={18} />}</span>;
-}
-
-/** O mesmo que o app faz ao abrir o perfil. */
-export function hasExtension(e: Extension, p: Pick<Profile, 'extensionIds' | 'excludedExtensionIds' | 'proxyId'>) {
-  return p.extensionIds.includes(e.id) || (e.allProfiles && !(e.controlsProxy && p.proxyId) && !p.excludedExtensionIds.includes(e.id));
 }

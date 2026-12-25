@@ -1,14 +1,13 @@
 import { useRef, useState } from 'react';
 import { Avatar } from './Avatar';
 import { gap, t } from './lang';
-import type { Question } from './pending';
+import { calm as isCalm, nextLink, type Question } from './pending';
 import { call, useApp } from './store';
 import { Button, country, Dialog, Field, plain } from './ui';
 
-/** Uma pergunta aparece no lugar da anterior: o segundo clique de um duplo não pode responder a ela. */
 function useCalm() {
   const [since] = useState(() => performance.now());
-  return (act: () => void) => () => { if (performance.now() - since > 500) act(); };
+  return (act: () => void) => () => { if (isCalm(since, performance.now())) act(); };
 }
 
 /** O proxy saiu por outro país: abrir assim pode fazer o site desconfiar da conta. */
@@ -72,13 +71,13 @@ function LinkDialog({ url }: { url: string }) {
   );
 }
 
-/** Uma de cada vez, e a que está na tela fica até ser respondida: trocada por outra igual, o clique levaria o link ao perfil errado. */
+/** Uma de cada vez, e a que está na tela fica até ser respondida. */
 export function Dialogs() {
   const { sessions, questions, sent } = useApp();
   const shown = useRef<string | null>(null);
   const waiting = sessions.links.filter((l) => !sent.includes(l));
   // A pergunta vem antes de outro link: a de um que não abriu é sobre ele.
-  if (!shown.current || !waiting.includes(shown.current)) shown.current = questions.length ? null : waiting[0] ?? null;
+  shown.current = nextLink(shown.current, waiting, questions.length > 0);
   if (shown.current) return <LinkDialog key={shown.current} url={shown.current} />;
   const [q] = questions;
   if (!q) return null;

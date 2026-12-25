@@ -347,7 +347,7 @@ impl Store {
     pub fn traffic(&self, since: &str) -> Result<Usage> {
         let conn = self.conn.lock().unwrap();
         let row = |r: &rusqlite::Row| Ok(Traffic { key: r.get(0)?, site: r.get(1)?, up: r.get::<_, i64>(2)? as u64, down: r.get::<_, i64>(3)? as u64 });
-        let mut sites = conn.prepare_cached("SELECT profile, site, SUM(up), SUM(down) FROM traffic WHERE day>=?1 GROUP BY 1,2 ORDER BY 3+4 DESC")?;
+        let mut sites = conn.prepare_cached("SELECT profile, site, SUM(up), SUM(down) FROM traffic WHERE day>=?1 GROUP BY 1,2 ORDER BY SUM(up)+SUM(down) DESC")?;
         let mut days = conn.prepare_cached("SELECT day, '', SUM(up), SUM(down) FROM traffic WHERE day>=?1 GROUP BY 1 ORDER BY 1")?;
         let sites = sites.query_map([since], row)?.collect::<Result<_, _>>()?;
         let days = days.query_map([since], row)?.collect::<Result<_, _>>()?;
@@ -565,6 +565,7 @@ fn open_account(p: &mut Profile) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     #[test]
     fn os_status_de_fabrica_seguem_a_lingua() {
@@ -576,7 +577,8 @@ mod tests {
 
     #[test]
     fn um_status_de_antes_das_linguas_e_traduzido_uma_vez() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let names = |s: &Store| s.statuses().unwrap().into_iter().map(|s| s.name).collect::<Vec<_>>();
         let store = Store::open(&dir).unwrap();
         for (mut s, name) in store.statuses().unwrap().into_iter().zip(["Active", "Warming up", "On hold", "Blocked"]) {
@@ -599,13 +601,12 @@ mod tests {
         drop(store);
         let store = Store::open(&dir).unwrap();
         assert_eq!(names(&store)[0], "Active", "a pessoa escolheu este nome");
-        drop(store);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_lingua_e_lida_mesmo_com_outro_ajuste_ilegivel() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         assert_eq!(Store::language(&dir), Lang::En, "sem banco ainda");
         let store = Store::open(&dir).unwrap();
         assert_eq!(Store::language(&dir), Lang::En, "sem escolha");
@@ -613,7 +614,118 @@ mod tests {
             store.conn.lock().unwrap().execute("INSERT OR REPLACE INTO docs(kind,id,data) VALUES('settings','main',?1)", [text]).unwrap();
             assert_eq!(Store::language(&dir), wanted, "{text}");
         }
+    }
+
+    /// Uma queda de luz desfazia a senha ou o perfil que a tela já tinha dado por salvo.
+    #[test]
+    fn o_banco_grava_no_disco_a_cada_mudanca() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        for when in ["novo", "de antes"] {
+            let store = Store::open(&dir).unwrap();
+            let conn = store.conn.lock().unwrap();
+            let full: i64 = conn.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+            let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+            assert_eq!((full, mode.as_str()), (2, "wal"), "{when}");
+        }
+    }
+
+    #[test]
+    fn nenhum_segredo_fica_legivel_no_banco() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let store = Store::open(&dir).unwrap();
+        let account = |n: &str| Account { username: format!("usuario-{n}"), password: format!("SENHA-{n}"), totp: format!("CHAVE2FA-{n}") };
+        let proxy = |n: &str| Proxy { id: n.into(), username: format!("usuario-do-proxy-{n}"), password: format!("PROXY-{n}"), change_url: format!("http://x/TROCA-{n}"), ..Default::default() };
+        let settings = |s: &mut Settings, n: &str| (s.api_token, s.mcp_token, s.backup_password) = (format!("API-{n}"), format!("MCP-{n}"), format!("BACKUP-{n}"));
+        // Por todos os caminhos que gravam.
+        store.save_profile(&Profile { id: "um".into(), account: account("um"), ..Default::default() }).unwrap();
+        store.save_profiles(&["editado", "todos", "estes"].map(|n| Profile { id: n.into(), account: account("antes"), ..Default::default() })).unwrap();
+        store.edit_profile("editado", |p| { p.account = account("editado"); Ok(()) }).unwrap();
+        store.edit_profiles(|p| { let mine = p.id == "todos"; if mine { p.account = account("todos") } mine }).unwrap();
+        store.edit_these(&["estes".into()], |p| { p.account = account("estes"); Ok(true) }).unwrap();
+        store.save_proxy(&proxy("px1")).unwrap();
+        store.save_proxies(&[proxy("px2"), proxy("px3")]).unwrap();
+        store.edit_proxy("px3", |p| { *p = Proxy { id: "px3".into(), ..proxy("trocado") }; Ok(()) }).unwrap();
+        let mut first = Settings::default();
+        settings(&mut first, "salvo");
+        store.save_settings(&first).unwrap();
+        store.edit_settings(|s| { settings(s, "mudado"); Ok(()) }).unwrap();
+
+        let raw = ["colmeia.db", "colmeia.db-wal"].map(|f| std::fs::read(dir.join(f)).unwrap()).concat();
+        let seen = |text: &str| raw.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(["usuario-um", "usuario-estes", "usuario-do-proxy-px1"].iter().all(|t| seen(t)), "a busca não olhou o arquivo certo");
+        let leaked: Vec<&str> = ["SENHA-", "CHAVE2FA-", "PROXY-", "TROCA-", "API-", "MCP-", "BACKUP-"].into_iter().filter(|t| seen(t)).collect();
+        assert!(leaked.is_empty(), "em texto puro no banco: {leaked:?}");
+
         drop(store);
-        std::fs::remove_dir_all(dir).unwrap();
+        let store = Store::open(&dir).unwrap();
+        for id in ["um", "editado", "todos", "estes"] {
+            assert_eq!(store.profile(id).unwrap().account, account(id));
+        }
+        assert_eq!(["px1", "px2", "px3"].map(|id| store.proxy(id).unwrap()), [proxy("px1"), proxy("px2"), Proxy { id: "px3".into(), ..proxy("trocado") }]);
+        let mut wanted = Settings::default();
+        settings(&mut wanted, "mudado");
+        let got = store.settings().unwrap();
+        assert_eq!((got.api_token, got.mcp_token, got.backup_password), (wanted.api_token, wanted.mcp_token, wanted.backup_password));
+    }
+
+    /// Restaurado da lixeira sem o proxy, o perfil abriria com o IP real.
+    #[test]
+    fn proxy_em_uso_nao_se_apaga_nem_com_o_perfil_na_lixeira() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let store = Store::open(&dir).unwrap();
+        store.save_proxy(&Proxy { id: "px".into(), ..Default::default() }).unwrap();
+        for (id, deleted_at) in [("Ana", None), ("Bia", Some(now()))] {
+            store.save_profile(&Profile { id: id.into(), name: id.into(), proxy_id: Some("px".into()), deleted_at, ..Default::default() }).unwrap();
+        }
+        let free = |id: &str| store.edit_profile(id, |p| { p.proxy_id = None; Ok(()) }).unwrap();
+        let refused = || store.delete_proxy("px").unwrap_err().to_string();
+        assert!(refused().ends_with(": Ana, Bia"), "{}", refused());
+        free("Ana");
+        assert!(refused().ends_with(": Bia") && store.proxy("px").is_ok(), "{}", refused());
+        free("Bia");
+        store.delete_proxy("px").unwrap();
+        assert!(store.proxies().unwrap().is_empty());
+    }
+
+    #[test]
+    fn o_consumo_se_soma_e_sai_com_o_perfil_apagado() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let store = Store::open(&dir).unwrap();
+        for id in ["a", "b"] {
+            store.save_profile(&Profile { id: id.into(), ..Default::default() }).unwrap();
+        }
+        let add = |day: &str, id: &str, site: &str, up, down| store.add_traffic(day, id, &[(site.into(), up, down)]).unwrap();
+        let read = |since: &str| {
+            let list = |all: Vec<Traffic>| all.into_iter().map(|t| (t.key, t.site, t.up, t.down)).collect::<Vec<_>>();
+            store.traffic(since).map(|u| (list(u.sites), list(u.days))).unwrap()
+        };
+        let row = |key: &str, site: &str, up, down| (key.to_string(), site.to_string(), up, down);
+        add("2026-12-20", "a", "menor.com", 10, 90);
+        add("2026-12-20", "a", "menor.com", 1, 9);
+        add("2026-12-19", "b", "velho.com", 5, 5);
+        add("2026-12-21", "b", "maior.com", 700, 1);
+        add("2026-12-21", "a", "do-meio.com", 0, 300);
+        // Do maior para o menor, contando o que subiu e o que desceu. A ordem era a dos nomes.
+        assert_eq!(read("2026-12-20"), (
+            vec![row("b", "maior.com", 700, 1), row("a", "do-meio.com", 0, 300), row("a", "menor.com", 11, 99)],
+            vec![row("2026-12-20", "", 11, 99), row("2026-12-21", "", 700, 301)],
+        ));
+        assert_eq!(read("2026-12-01").1.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["2026-12-19", "2026-12-20", "2026-12-21"]);
+
+        let failed: Result<()> = store.all_or_nothing(|| {
+            add("2026-12-20", "a", "menor.com", 1000, 1000);
+            anyhow::bail!("disco cheio")
+        });
+        assert!(failed.is_err() && read("2026-12-20").0.contains(&row("a", "menor.com", 11, 99)));
+
+        let kit = |id: &str, seats: &[&str]| Kit { id: id.into(), seats: seats.iter().map(|p| Seat { profile_id: p.to_string(), ..Default::default() }).collect(), ..Default::default() };
+        store.save_kit(&kit("dos dois", &["a", "b"])).unwrap();
+        store.save_kit(&kit("só dele", &["a"])).unwrap();
+        store.delete_profile("a").unwrap();
+        assert!(read("2026-12-01").0.iter().all(|t| t.0 == "b") && store.kits().unwrap() == [kit("dos dois", &["b"])]);
     }
 }

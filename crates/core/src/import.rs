@@ -298,6 +298,7 @@ pub fn write_model(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     #[test]
     fn os_titulos_do_exemplo_sao_aceitos_em_toda_lingua() {
@@ -314,7 +315,8 @@ mod tests {
 
     #[tokio::test]
     async fn planilha_vira_perfis() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let app = App::new(&dir.join("dados")).unwrap();
         let csv = dir.join("p.csv");
         let write = |text: &str| std::fs::write(&csv, text).unwrap();
@@ -354,7 +356,25 @@ mod tests {
         write_model(&model).unwrap();
         let seen = app.preview_import(&model, &Profile::default()).unwrap();
         assert!(seen.ignored.is_empty() && seen.problems.is_empty(), "{seen:?}");
-        drop(app);
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Grupos, proxies e os primeiros perfis eram criados antes de a falta do disco aparecer.
+    #[tokio::test]
+    async fn planilha_com_o_disco_desligado_nao_cria_nada() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let app = App::new(&dir.join("dados")).unwrap();
+        let (csv, disk, away) = (dir.join("p.csv"), dir.join("disco"), dir.join("desligado"));
+        std::fs::create_dir_all(&disk).unwrap();
+        crate::place::change(&app.store, Some(&disk), false, |_, _| {}).unwrap();
+        std::fs::write(&csv, "nome,grupo,proxy,cookies,site\nA,Lojas,1.2.3.4:80,,\nB,Lojas,5.6.7.8:80,sid=1,loja.com\n").unwrap();
+        let made = || (app.store.all_profiles().unwrap().len(), app.store.groups().unwrap().len(), app.store.proxies().unwrap().len());
+        std::fs::rename(&disk, &away).unwrap();
+        let refused = app.import_profiles(&csv, &Profile::default()).await.expect_err("importou sem o disco");
+        assert!(refused.to_string().contains("não está acessível"), "{refused:#}");
+        assert_eq!(made(), (0, 0, 0));
+        std::fs::rename(&away, &disk).unwrap();
+        assert_eq!(app.import_profiles(&csv, &Profile::default()).await.unwrap().len(), 2);
+        assert_eq!(made(), (2, 1, 2));
     }
 }

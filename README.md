@@ -204,14 +204,19 @@ left over.
 ### Tests
 
 ```powershell
-cargo test -p colmeia-core
-npm test -w ui
+npm test
 ```
 
-The interface tests need Node 22.18 or newer. There are also tests with real browsers, which open windows and need Chrome,
-Edge and Brave installed. Those for Firefox use the `camoucat.exe` that `CAMOUCAT` points to, `MOTOR=firefox` repeats in it
-the ones that work in any engine, and those for the light engine use the `chrome-headless-shell.exe` that `LEVE` points to.
-Without these variables, the tests for these two engines fail:
+It runs the interface tests, the type check and the core tests in a little over a minute, without opening a browser. Run it
+before every change you send. The interface tests need Node 22.18 or newer.
+
+**Every bug fixed gets a test.** Write the test first, at the cheapest level that catches the bug, and see it fail. Then
+fix the bug and see it pass. A comment in the test says what used to go wrong, so nobody removes it by mistake.
+
+There are also tests with real browsers, which open windows and need Chrome, Edge and Brave installed. Those for Firefox use
+the `camoucat.exe` that `CAMOUCAT` points to, `MOTOR=firefox` repeats in it the ones that work in any engine, and those for
+the light engine use the `chrome-headless-shell.exe` that `LEVE` points to. Without these variables, the tests for these two
+engines fail:
 
 ```powershell
 cargo test -p colmeia-core --test real --test recursos --test roteiros -- --ignored --test-threads=1

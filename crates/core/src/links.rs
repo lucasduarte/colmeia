@@ -172,4 +172,21 @@ mod tests {
         // SAFETY: a chave foi criada por este teste.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(root)).ok().unwrap() };
     }
+
+    /// Sem isto, a Colmeia desinstalada continuava na lista de navegadores do Windows, apontando para o que não existe.
+    #[test]
+    fn o_desinstalador_tira_tudo_o_que_o_registro_poe() {
+        let nsh = include_str!("../../../src-tauri/instalador.nsh");
+        let hook = nsh.split_once("!macro NSIS_HOOK_POSTUNINSTALL").unwrap().1.split_once("!macroend").unwrap().0;
+        let found = |line: &str| regex::Regex::new(&format!(r"(?m)^\s*{line}\s*$")).unwrap().captures_iter(hook).map(|c| c.iter().skip(1).flatten().map(|g| g.as_str().to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let keys = found(r#"DeleteRegKey HKCU "([^"]+)""#);
+        let values = found(r#"DeleteRegValue HKCU "([^"]+)" "([^"]+)""#);
+        assert!(!keys.is_empty() && !values.is_empty(), "o arquivo não foi lido");
+        assert!(keys.iter().all(|k| k[0].contains(NAME)), "apagaria chaves de outros programas: {keys:?}");
+        for (key, name, _) in entries("x.exe") {
+            let key = format!(r"Software\{key}");
+            let gone = keys.iter().any(|k| key == k[0] || key.starts_with(&format!(r"{}\", k[0]))) || values.contains(&vec![key.clone(), name.to_string()]);
+            assert!(gone, "ficaria para trás: {key} {name}");
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use colmeia_core::{bail, console, lang, plain, store::Store, t};
-use std::{io::BufRead, path::PathBuf, process::ExitCode};
+use std::{io::BufRead, process::ExitCode};
 
 fn help() -> String {
     t!("A Colmeia no console. O app precisa estar aberto, com os assistentes ligados em API e ajustes.
@@ -22,16 +22,13 @@ Opções:
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut dir = colmeia_core::data_dir();
-    // Depois de `--` vem o pedido da pessoa, que pode conter qualquer coisa.
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    if let Some(i) = args[..end].iter().position(|a| a == "--dados") {
-        let taken: Vec<String> = args.splice(i..(i + 2).min(end), []).collect();
-        let Some(folder) = taken.get(1) else {
+    match console::data_dir_in(&mut args) {
+        Ok(given) => dir = given.unwrap_or(dir),
+        Err(e) => {
             lang::set(Store::language(&dir));
-            eprintln!("{}", t!("diga a pasta depois de --dados"));
+            eprintln!("{e}");
             return ExitCode::FAILURE;
-        };
-        dir = PathBuf::from(folder);
+        }
     }
     lang::set(Store::language(&dir));
     let hosting = args.first().is_some_and(|a| a == "abrir");

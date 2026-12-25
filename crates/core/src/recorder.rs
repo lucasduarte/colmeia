@@ -2,6 +2,7 @@
 
 use crate::{
     app::App,
+    cdp,
     model::*,
     reach::{pick, FIND},
     session::{PageEvent, Session, RECORD_BINDING},
@@ -147,7 +148,7 @@ async fn follow(s: Arc<Session>, began: Instant, draft: Arc<Mutex<Draft>>, scrip
         match ev {
             PageEvent::Record { session, payload } => {
                 let Some((_, page)) = s.page_of(&session) else { continue };
-                let Ok(mut v) = serde_json::from_str::<Value>(&payload) else { continue };
+                let Ok(mut v) = cdp::read(&payload) else { continue };
                 // A aba que vem a seguir foi pedida pela pessoa, e não pelo último passo.
                 if v["t"] == "link" {
                     draft.lock().unwrap().links.push(Instant::now());
@@ -469,6 +470,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{cdp, session::{fake, Page}};
 
     #[test]
     fn junta_a_digitacao_e_esconde_a_senha() {
@@ -566,5 +568,81 @@ mod tests {
         d.go("https://x.com/?a={{senha}}".into());
         d.go("https://x.com/?a={{senha}}".into());
         assert_eq!(d.steps, [Step::from(Action::Goto { url: "https://x.com/?a=%7B%7Bsenha}}".into() })]);
+    }
+
+    /// Passa os avisos ao gravador, com estas abas na janela. `ended`: ela fecha logo depois deles. Devolve os passos.
+    async fn follow_all(draft: Draft, began: Instant, pages: Vec<Page>, events: &[PageEvent], ended: bool) -> Vec<Step> {
+        let (_browser, cdp, _) = cdp::fake::open(|_| Some(json!({}))).await;
+        let (s, exit) = fake::session(cdp, "".as_ref(), pages);
+        let (draft, (app, mut told)) = (Arc::new(Mutex::new(draft)), broadcast::channel(16));
+        let heard = s.events.subscribe();
+        for ev in events {
+            let _ = s.events.send(ev.clone());
+        }
+        let following = follow(s.clone(), began, draft.clone(), Default::default(), heard, app);
+        if ended {
+            // Os avisos que já estavam na fila vêm antes do fim.
+            exit.send(true).unwrap();
+            following.await;
+        } else {
+            let read = async { for _ in events { told.recv().await.unwrap(); } };
+            tokio::select! { _ = following => unreachable!("a janela não fechou"), _ = read => {} }
+        }
+        let steps = draft.lock().unwrap().steps.clone();
+        steps
+    }
+
+    /// Quem gravava logo depois de abrir o perfil ficava com um passo de abrir para cada aba que ainda estava nascendo.
+    #[tokio::test]
+    async fn abas_que_ainda_nasciam_nao_viram_passos() {
+        let began = Instant::now();
+        let page = |id: &str| fake::page(id, &format!("https://{id}.com/"), None);
+        let created = |id: &str, by_page, born| PageEvent::Created { target: id.into(), by_page, born };
+        let draft = || Draft { own: vec!["primeira".into()], trail: vec![Tab { target: "primeira".into(), by_page: false }], ..Default::default() };
+        let (before, after) = (began - Duration::from_millis(1), began + Duration::from_millis(1));
+        let events = [created("fixada", false, before), created("anuncio", true, before), created("primeira", false, after), created("da-pessoa", false, after)];
+        let pages = ["primeira", "fixada", "anuncio", "da-pessoa"].map(page).to_vec();
+        assert_eq!(follow_all(draft(), began, pages, &events, true).await, [Step::from(Action::OpenTab { url: "https://da-pessoa.com/".into() })]);
+    }
+
+    /// A página manda o que está no campo a cada tecla. O número não vale na próxima vez: o roteiro gera um novo.
+    #[test]
+    fn o_codigo_2fa_vira_um_passo_so_e_nunca_o_numero() {
+        let mut d = Draft { trail: vec![Tab { target: "a".into(), by_page: false }], ..Default::default() };
+        for n in 1..=6 {
+            d.event(&json!({"t": "type", "s": "#codigo", "hidden": "codigo", "v": &"123456"[..n]}));
+        }
+        let name = vars::local("codigo", lang::current());
+        assert_eq!(d.steps, [
+            Step::from(Action::Totp { secret: format!("{{{{{}}}}}", vars::local("chave2fa", lang::current())), name: name.into() }),
+            Action::Type { selector: "#codigo".into(), text: format!("{{{{{name}}}}}"), clear: true, delay_ms: 60 }.into(),
+        ]);
+        let all = format!("{:?} {:?}", d.steps, d.notes);
+        assert!((1..=6).all(|n| !all.contains(&format!("\"{}\"", &"123456"[..n]))) && !all.contains("123"), "{all}");
+    }
+
+    /// Fechar a janela derruba as abas uma a uma, e cada uma virava um passo de fechar no fim do roteiro.
+    #[tokio::test]
+    async fn fechar_a_janela_nao_vira_passos_de_fechar_abas() {
+        let click = Step::from(Action::Click { selector: "#a".into() });
+        let close = Step::from(Action::CloseTab { target: String::new() });
+        let ago = |ms| Some(Instant::now() - Duration::from_millis(ms));
+        let draft = |steps: &[&Step], closing: Option<Instant>| {
+            let own = ["a", "b", "c"].map(String::from);
+            // O fechamento de antes, se houve, foi o do último passo.
+            Draft { steps: steps.iter().map(|s| (*s).clone()).collect(), trail: own.clone().map(|target| Tab { target, by_page: false }).into(), own: own.into(), closing: closing.map(|at| (at, steps.len() - 1)), ..Default::default() }
+        };
+        let closed = |id: &str, left| PageEvent::Closed { target: id.into(), index: left, by_page: false, left };
+        let run = async |draft, events: &[PageEvent], ended| follow_all(draft, Instant::now(), vec![fake::page("a", "https://a.com/", None)], events, ended).await;
+        let all = [closed("c", 2), closed("b", 1), closed("a", 0)];
+
+        assert_eq!(run(draft(&[&click], None), &all, false).await, [click.clone()]);
+        // O navegador saiu antes de avisar da última.
+        assert_eq!(run(draft(&[&click], None), &all[..2], false).await, [click.clone(), close.clone(), close.clone()]);
+        assert_eq!(run(draft(&[&click], None), &all[..2], true).await, [click.clone()]);
+        // A que a pessoa fechou bem antes continua sendo um passo.
+        assert_eq!(run(draft(&[&click, &close], ago(5000)), &all[1..], false).await, [click.clone(), close.clone()]);
+        assert_eq!(run(draft(&[&click, &close], ago(8000)), &[], true).await, [click.clone()], "a janela demora a fechar");
+        assert_eq!(run(draft(&[&click, &close], ago(11_000)), &[], true).await, [click, close]);
     }
 }

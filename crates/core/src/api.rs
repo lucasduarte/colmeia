@@ -47,18 +47,23 @@ fn ok() -> Reply {
 pub async fn serve(app: Arc<App>, s: Settings) -> Result<tokio::task::JoinHandle<()>> {
     let port = s.api_port;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| t!("a porta {port} está em uso ou reservada pelo Windows; escolha outra para a API"))?;
-    let mut router = Router::new();
-    if s.api_enabled {
-        router = router.merge(guard(rest(), &s.api_token)?);
-    }
-    if s.mcp_enabled {
-        // Quem não é POST recebe 405, como o protocolo pede para servidores sem canal próprio.
-        router = router.merge(guard(Router::new().route("/mcp", post(mcp::handle)), &s.mcp_token)?);
-    }
-    let router = router.with_state(app);
+    let router = router(app, &s)?;
     Ok(tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     }))
+}
+
+/// O que está ligado nos ajustes, cada parte com o token dela.
+fn router(app: Arc<App>, s: &Settings) -> Result<Router> {
+    let mut all = Router::new();
+    if s.api_enabled {
+        all = all.merge(guard(rest(), &s.api_token)?);
+    }
+    if s.mcp_enabled {
+        // Quem não é POST recebe 405, como o protocolo pede para servidores sem canal próprio.
+        all = all.merge(guard(Router::new().route("/mcp", post(mcp::handle)), &s.mcp_token)?);
+    }
+    Ok(all.with_state(app))
 }
 
 fn guard(router: Router<Arc<App>>, token: &str) -> Result<Router<Arc<App>>> {
@@ -113,11 +118,7 @@ fn rest() -> Router<Arc<App>> {
         .route("/scripts/{id}/run", post(run))
         .route("/runs", get(|State(app): Shared| async move { Json(json!(app.runs())) }))
         .route("/runs/{id}", get(|State(app): Shared, Path(id): Path<String>| async move { answer(app.runs().into_iter().find(|r| r.id == id).context(t!("execução não encontrada"))) }))
-        .route("/runs/{id}/cancel", post(|State(app): Shared, Path(id): Path<String>| async move {
-            app.runs().iter().find(|r| r.id == id).context(t!("execução não encontrada"))?;
-            app.cancel_run(&id);
-            ok()
-        }))
+        .route("/runs/{id}/cancel", post(cancel))
         .route("/usage", get(usage))
 }
 
@@ -141,6 +142,7 @@ fn erase(app: &App, what: impl FnOnce(&App) -> Result<()>) -> Reply {
 
 /// Filtros opcionais. Grupo e status aceitam o nome ou o id.
 #[derive(Debug, Deserialize, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default)]
 pub struct Filters {
     pub query: String,
@@ -361,6 +363,12 @@ async fn run(State(app): Shared, Path(id): Path<String>, Json(b): Json<RunOption
     Ok(Json(json!({"runId": app.run_script(&id, b, RunBy::Api)?})))
 }
 
+async fn cancel(State(app): Shared, Path(id): Path<String>) -> Reply {
+    app.runs().iter().find(|r| r.id == id).context(t!("execução não encontrada"))?;
+    app.cancel_run(&id);
+    ok()
+}
+
 #[derive(Deserialize)]
 struct Days {
     #[serde(default = "month")]
@@ -372,4 +380,275 @@ fn month() -> u32 {
 
 async fn usage(State(app): Shared, Query(q): Query<Days>) -> Reply {
     answer(app.usage(q.days))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::app::Outcome;
+    use std::{collections::BTreeSet, future::Future, path::PathBuf};
+
+    const DOCS: &str = include_str!("../../../docs/api.md");
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const MCP_TOKEN: &str = "fedcba9876543210fedcba9876543210";
+
+    pub(crate) struct Temp(pub PathBuf);
+    impl Temp {
+        pub(crate) fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("colmeia-{}", new_id())))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    /// Nesta ordem o banco fecha antes de a pasta ser apagada.
+    pub(crate) fn app() -> (Temp, Arc<App>) {
+        let dir = Temp::new();
+        let app = App::new(&dir.0).unwrap();
+        (dir, app)
+    }
+    /// O runtime acaba antes de o teste largar a pasta, e com ele as tarefas que ainda seguram o app.
+    pub(crate) fn block<T>(test: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(test)
+    }
+
+    fn on() -> Settings {
+        Settings { api_enabled: true, api_token: TOKEN.into(), mcp_enabled: true, mcp_token: MCP_TOKEN.into(), ..Default::default() }
+    }
+
+    /// A API de verdade, numa porta livre.
+    struct Served {
+        url: String,
+        http: reqwest::Client,
+    }
+    impl Served {
+        async fn new(app: &Arc<App>) -> Self {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (url, all) = (format!("http://{}", l.local_addr().unwrap()), router(app.clone(), &on()).unwrap());
+            tokio::spawn(async move { axum::serve(l, all).await });
+            Self { url, http: reqwest::Client::builder().no_proxy().build().unwrap() }
+        }
+        async fn send(&self, method: &str, path: &str, headers: &[(&str, String)], body: &Value) -> (u16, Value) {
+            let mut r = self.http.request(method.parse().unwrap(), format!("{}{path}", self.url)).json(body);
+            for (k, v) in headers {
+                r = r.header(*k, v);
+            }
+            let r = r.send().await.unwrap();
+            (r.status().as_u16(), r.json().await.unwrap_or_default())
+        }
+        async fn ask(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+            self.send(method, path, &[("Authorization", format!("Bearer {TOKEN}"))], &body).await
+        }
+    }
+
+    /// As linhas da tabela da documentação: método e caminho, e corpo.
+    fn rows() -> impl Iterator<Item = (&'static str, &'static str)> {
+        let table = DOCS.lines().skip_while(|l| !l.starts_with("| Method and path")).skip(2).take_while(|l| l.starts_with('|'));
+        table.map(|l| l[1..].split_once('|').unwrap()).map(|(call, rest)| (call, rest.split('|').next().unwrap()))
+    }
+    fn codes(text: &str) -> impl Iterator<Item = &str> {
+        text.split('`').skip(1).step_by(2)
+    }
+
+    fn documented() -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for (call, _) in rows() {
+            // Em "`GET`, `POST` on `/a` and `/b`" os métodos se somam; um que venha depois de um caminho recomeça.
+            let (mut methods, mut used) = (vec![], false);
+            for word in codes(call).flat_map(str::split_whitespace) {
+                if word.starts_with('/') {
+                    out.extend(methods.iter().map(|m: &&str| (m.to_string(), word.split('?').next().unwrap().to_string())));
+                    used = true;
+                } else {
+                    if std::mem::take(&mut used) {
+                        methods.clear();
+                    }
+                    methods.push(word);
+                }
+            }
+        }
+        out
+    }
+
+    /// As rotas escritas neste arquivo, uma por linha.
+    fn coded() -> BTreeSet<(String, String)> {
+        let code = include_str!("api.rs").split("#[cfg(test)]").next().unwrap();
+        let method = regex::Regex::new(r"\b(get|post|put|patch|delete)\(").unwrap();
+        code.lines().filter_map(|l| l.split_once(".route(\"")?.1.split_once('"')).flat_map(|(path, rest)| method.captures_iter(rest).map(|m| (m[1].to_uppercase(), path.to_string()))).collect()
+    }
+
+    #[test]
+    fn toda_rota_documentada_existe_e_pede_o_token_certo() {
+        let (mut wanted, coded) = (documented(), coded());
+        assert!(wanted.len() > 30 && wanted.contains(&("DELETE".into(), "/proxies/{id}".into())) && wanted.contains(&("GET".into(), "/sync".into())), "a tabela não foi lida: {wanted:?}");
+        let (_dir, app) = app();
+        block(async {
+            let api = Served::new(&app).await;
+            let bearer = |t: &str| ("Authorization", format!("Bearer {t}"));
+            let site = || ("Origin", "https://site.com".to_string());
+            for (method, path) in &wanted {
+                let (path, body) = (path.replace("{id}", "x"), json!({}));
+                for (headers, status) in [(vec![], 401), (vec![bearer(MCP_TOKEN)], 401), (vec![bearer(TOKEN), site()], 403)] {
+                    assert_eq!(api.send(method, &path, &headers, &body).await.0, status, "{method} {path} {headers:?}");
+                }
+                let (status, got) = api.ask(method, &path, body).await;
+                assert!(![401, 403, 404, 405].contains(&status), "{method} {path}: {status} {got}");
+            }
+            // O que não existe é mesmo recusado com os números de cima.
+            assert_eq!((api.ask("GET", "/nada", json!({})).await.0, api.ask("DELETE", "/status", json!({})).await.0), (404, 405));
+            let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+            for (headers, status) in [(vec![], 401), (vec![bearer(TOKEN)], 401), (vec![bearer(MCP_TOKEN), site()], 403), (vec![bearer(MCP_TOKEN)], 200)] {
+                assert_eq!(api.send("POST", "/mcp", &headers, &ping).await.0, status, "/mcp {headers:?}");
+            }
+        });
+        wanted.insert(("POST".into(), "/mcp".into()));
+        assert!(coded == wanted, "sem documentação ou sem código: {:?}", coded.symmetric_difference(&wanted).collect::<Vec<_>>());
+
+        for (api, mcp) in [("curto", MCP_TOKEN), (TOKEN, "curto"), ("", MCP_TOKEN)] {
+            assert!(router(app.clone(), &Settings { api_token: api.into(), mcp_token: mcp.into(), ..on() }).is_err(), "{api:?} e {mcp:?} serviram de token");
+        }
+        let from = |origin: &str| local_origin(&HeaderMap::from_iter([(header::ORIGIN, origin.parse().unwrap())]));
+        assert!(local_origin(&HeaderMap::new()) && ["http://localhost:3000", "http://127.0.0.1", "http://[::1]:8080"].iter().all(|o| from(o)));
+        for bad in ["null", "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "chrome-extension://abc"] {
+            assert!(!from(bad), "{bad}");
+        }
+    }
+
+    /// Um PATCH que mandava limpar os dados ao fechar apagava tudo, com "Permitir apagar" desligado.
+    #[test]
+    fn sem_a_permissao_a_api_nao_apaga_nada() {
+        let (_dir, app) = app();
+        block(async {
+            let api = Served::new(&app).await;
+            let allow = |yes: bool| { app.store.edit_settings(|s| { s.remote_delete = yes; Ok(()) }).unwrap(); };
+            let group = app.save_group(Group { name: "Lojas".into(), ..Default::default() }).unwrap().id;
+            let (status, proxy) = (app.store.statuses().unwrap()[0].id.clone(), app.import_proxies("127.0.0.1:1").unwrap()[0].id.clone());
+            let account = Account { username: "ana".into(), password: "segredo".into(), totp: "GEZDGNBV".into() };
+            let made = Profile { name: "A".into(), group_id: Some(group.clone()), status_id: Some(status.clone()), account: account.clone(), ..Default::default() };
+            let id = app.create_profiles(made, 1).unwrap().remove(0).id;
+            let profile = format!("/profiles/{id}");
+            let others = [format!("/groups/{group}"), format!("/statuses/{status}"), format!("/proxies/{proxy}")];
+            let now = || app.store.profile(&id).unwrap();
+            let there = || (app.store.groups().unwrap().len(), app.store.statuses().unwrap().len(), app.store.proxies().unwrap().len());
+
+            allow(false);
+            let before = (now(), there());
+            for path in others.iter().chain([&profile]) {
+                let (code, got) = api.ask("DELETE", path, json!({})).await;
+                assert!(code == 400 && got["error"].as_str().unwrap().contains("apagar pela API está desligado"), "{path}: {code} {got}");
+            }
+            for body in [json!({"cleanup": "data"}), json!({"cleanup": "profile"}), json!({"notes": "x", "cleanup": "data"}), json!({"deletedAt": "2026-01-01T00:00:00Z"})] {
+                assert_eq!(api.ask("PATCH", &profile, body.clone()).await.0, 400, "{body}");
+            }
+            assert!((now(), there()) == before, "algo mudou: {:?}", now());
+            assert_eq!(api.ask("PATCH", &profile, json!({"cleanup": "keep", "notes": "ok"})).await.0, 200);
+            assert_eq!(now().notes, "ok");
+
+            // O que a leitura mostra no lugar da senha pode voltar junto.
+            let (_, got) = api.ask("GET", &profile, json!({})).await;
+            assert!(got["account"]["hasPassword"] == true && !got.to_string().contains("segredo"), "{got}");
+            assert_eq!(api.ask("PATCH", &profile, json!({"account": got["account"]})).await.0, 200);
+            assert!(now().account == account, "{:?}", now().account);
+
+            allow(true);
+            for wanted in [Cleanup::Data, Cleanup::Profile] {
+                assert_eq!((api.ask("PATCH", &profile, json!({"cleanup": wanted})).await.0, now().cleanup), (200, wanted));
+            }
+            for path in others.iter().chain([&profile]) {
+                assert_eq!(api.ask("DELETE", path, json!({})).await.0, 200, "{path}");
+            }
+            let (groups, statuses, proxies) = before.1;
+            assert_eq!(there(), (groups - 1, statuses - 1, proxies - 1));
+            assert!(now().deleted_at.is_some(), "o perfil não foi para a lixeira");
+        });
+    }
+
+    /// Fechar alcançava só os abertos: os que esperavam a vez abriam em seguida.
+    #[test]
+    fn fechar_pela_api_cancela_a_fila() {
+        let dir = Temp::new();
+        let run = dir.0.join("results/2026-01-01_09-00-00_r1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("execucao.json"), r#"{"id": "r1"}"#).unwrap();
+        let app = App::new(&dir.0).unwrap();
+        block(async {
+            app.store.edit_settings(|s| { s.mcp_access = Access::Write; Ok(()) }).unwrap();
+            // Com um motor que não existe, quem não for cancelado falha de outro jeito, e nenhum navegador abre.
+            let made = app.create_profiles(Profile { name: "F".into(), engine_id: Some("nenhum".into()), ..Default::default() }, 6).unwrap();
+            let ids: Vec<String> = made.into_iter().map(|p| p.id).collect();
+            let queue = || app.open_many(&ids, None, OpenWith::default());
+            let gave_up = |all: Result<Vec<Outcome>>| all.unwrap().iter().map(|o| o.gave_up).collect::<Vec<_>>();
+            let only = |n: usize| (0..6).map(|i| i == n).collect::<Vec<_>>();
+
+            let (all, done) = tokio::join!(queue(), close_many(State(app.clone()), Json(Ids { profile_ids: ids.clone() })));
+            assert!(done.is_ok() && gave_up(all) == [true; 6], "close_many");
+            let (all, done) = tokio::join!(queue(), close(State(app.clone()), Path(ids[5].clone())));
+            assert_eq!((done.is_ok(), gave_up(all)), (true, only(5)), "close");
+            let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "close_profile", "arguments": {"profileId": ids[4]}}});
+            let (all, _) = tokio::join!(queue(), mcp::handle(State(app.clone()), HeaderMap::new(), call.to_string().into()));
+            assert_eq!(gave_up(all), only(4), "close_profile");
+
+            assert!(cancel(State(app.clone()), Path("r1".into())).await.is_ok() && app.runs()[0].cancelled);
+            let unknown = cancel(State(app.clone()), Path("nada".into())).await;
+            assert_eq!(unknown.err().map(|e| e.0.to_string()).as_deref(), Some("execução não encontrada"));
+        });
+    }
+
+    #[test]
+    fn as_opcoes_da_documentacao_chegam_ao_app() {
+        /// O corpo de exemplo de uma chamada, como está escrito e como o app o lê.
+        fn example<T: serde::de::DeserializeOwned>(call: &str) -> (Value, T) {
+            let call = format!("`{call}`");
+            let (_, body) = rows().find(|(calls, body)| calls.contains(&call) || body.contains(&call)).unwrap_or_else(|| panic!("{call} sumiu da documentação"));
+            let sent = codes(body).find_map(|t| serde_json::from_str(t).ok().filter(Value::is_object)).unwrap_or_else(|| panic!("{call} sem exemplo"));
+            (sent.clone(), serde_json::from_value(sent).unwrap_or_else(|e| panic!("{call}: {e}")))
+        }
+        let read = |v: Value| serde_json::from_value::<OpenBody>(v).unwrap();
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+
+        let (sent, b) = example::<OpenBody>("POST /profiles/{id}/open");
+        assert_eq!(keys(&sent), ["acceptCountry", "headless", "light", "password"], "confira aqui a opção nova");
+        let b = b.with();
+        assert_eq!((b.accept_country, b.headless, b.light, b.password.as_deref()), (true, true, true, Some("…")));
+        assert_eq!(format!("{:?}", read(json!({})).with()), format!("{:?}", OpenWith::default()));
+
+        // Os campos do exemplo, com valores que não são os de sempre: um que se perdesse voltaria com o padrão.
+        let (mut sent, _) = example::<ArrangeBody>("POST /windows/arrange");
+        let body = json!({"mode": "stack", "columns": 3, "gap": 11, "monitors": [1], "profileIds": ["a"]});
+        sent["profileIds"] = json!([]);
+        assert_eq!(keys(&sent), keys(&body));
+        let b: ArrangeBody = serde_json::from_value(body.clone()).unwrap();
+        let mut back = json!(b.arrange);
+        back["profileIds"] = json!(b.profile_ids);
+        assert_eq!(back, body);
+        let (_, many) = example::<OpenBody>("POST /profiles/open");
+        let arranged = read(json!({"profileIds": ["a", "b"], "arrange": body, "light": true}));
+        assert!(many.profile_ids == ["…"] && arranged.profile_ids == ["a", "b"] && arranged.with().light && arranged.arrange.is_some_and(|a| a.columns == 3));
+
+        let (sent, options) = example::<RunOptions>("POST /scripts/{id}/run");
+        let (read, usual) = (json!(options), json!(RunOptions::default()));
+        for (k, v) in sent.as_object().unwrap() {
+            assert!(read[k] == *v && usual[k] != *v, "{k}: {}", read[k]);
+        }
+
+        let (_, b) = example::<HideBody>("POST /windows/hide");
+        assert!(b.hidden && b.profile_ids == ["…"]);
+        // Lido sem reclamar, o primeiro esconderia todos os perfis no lugar de um.
+        for wrong in [json!({"profileId": "x", "hidden": true}), json!({"profileIds": ["x"]}), json!({})] {
+            assert!(serde_json::from_value::<HideBody>(wrong.clone()).is_err(), "{wrong}");
+        }
+
+        let (_, b) = example::<Create>("POST /profiles");
+        assert_eq!((b.profile.name.as_str(), b.count), ("Shop", 3));
+        assert_eq!(example::<Ids>("POST /profiles/close").1.profile_ids, ["…"]);
+        let (_, b) = example::<NavigateBody>("POST /profiles/{id}/navigate");
+        assert_eq!((b.url.as_str(), b.new_tab), ("site.com", true));
+        let (_, b) = example::<CookiesBody>("POST /profiles/{id}/cookies");
+        assert_eq!((b.cookies, b.site.as_str()), (json!("text"), "site.com"));
+        assert_eq!(example::<Lines>("POST /proxies").1.lines, "host:port:user:password");
+        let (_, b) = example::<SyncBody>("POST /sync");
+        assert_eq!((b.master.as_str(), b.followers), ("…", vec!["…".to_string()]));
+    }
 }

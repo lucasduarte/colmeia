@@ -1,16 +1,15 @@
 import { CalendarClock, Circle, FolderOpen, LibraryBig, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { colon, gap, hourStyle, list, locale, plural, t } from '../lang';
-import { calls, count, gaps, make } from '../steps';
+import { calls, count, gaps, make, standing } from '../steps';
 import { call, useApp } from '../store';
 import { TEMPLATES } from '../templates';
 import type { Run, Schedule, Script, Step } from '../types';
 import { ago, Button, Confirm, Dialog, Empty, IconButton } from '../ui';
+import { describe } from '../when';
 import { LiveRecording, StartRecording } from './Recorder';
-import { describe, Launch, ScheduleEditor } from './RunForms';
+import { Launch, ScheduleEditor } from './RunForms';
 import { ScriptEditor } from './ScriptEditor';
-
-const STATUS = { waiting: t('na fila'), running: t('rodando'), done: t('concluído'), error: t('falhou'), cancelled: t('cancelado'), skipped: t('sem linha na planilha') };
 
 type Open =
   | { kind: 'edit' | 'run' | 'remove'; script: Script }
@@ -107,7 +106,7 @@ function RunCard({ run, latest }: { run: Run; latest: boolean }) {
             {Object.entries(p.data).map(([k, v]) => <small key={k} className="wrap">{k}{colon()}{show(v)}</small>)}
             {p.log.length > 0 && <details className="log"><summary>{plural(p.log.length, 'aviso', 'avisos')}</summary>{p.log.map((l, i) => <small key={i} className="wrap">{l}</small>)}</details>}
           </span>
-          <span className={p.status === 'error' ? 'warn' : 'dim'}>{p.status === 'running' ? (!p.step ? t('abrindo…') : p.rows > 1 ? t('linha {row} de {rows}, passo {step}', { row: p.row, rows: p.rows, step: p.step }) : t('passo {step}', { step: p.step })) : STATUS[p.status]}</span>
+          <span className={p.status === 'error' ? 'warn' : 'dim'}>{standing(p)}</span>
         </li>
       ))}</ul>
     </details>

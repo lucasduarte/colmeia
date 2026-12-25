@@ -212,6 +212,8 @@ pub struct Session {
     pub(crate) sound: Sound,
     /// A pasta de dados do app.
     pub(crate) data_dir: PathBuf,
+    /// A do navegador neste perfil.
+    browser_dir: PathBuf,
 }
 
 pub struct Launch<'a> {
@@ -246,13 +248,7 @@ impl Session {
         let inject_cookies = needs_cookies(l.profile, l.engine) && cookies_file.exists();
         // De outra pasta, o que foi apagado lá não pode voltar do que esta ainda guarda.
         let replace = inject_cookies && l.profile.cookies_from.is_some_and(|k| k != l.engine.kind);
-        // A pasta escolhida pode ser de um disco desligado, ou de outro computador: a escolha fica para quando ela voltar.
-        let chosen = download_dir(l.store, l.profile);
-        let (downloads, elsewhere) = match fs::create_dir_all(&chosen) {
-            Ok(()) => (chosen, None),
-            Err(_) => (base.join("downloads"), Some(t!("a pasta de downloads escolhida não está acessível ({}); por enquanto, os arquivos vão para a pasta do perfil", chosen.display()))),
-        };
-        fs::create_dir_all(&downloads).with_context(|| t!("a pasta de downloads não está acessível: {}", downloads.display()))?;
+        let (downloads, elsewhere) = reachable(download_dir(l.store, l.profile), &base)?;
         // O motor leve não tem extensões.
         let ext_dirs = if l.engine.kind == EngineKind::Light { vec![] } else { extensions::materialize(l.store, l.profile, l.engine.kind)? };
         let port = free_port()?;
@@ -274,8 +270,7 @@ impl Session {
             }
             let mut args = arguments(l.profile, l.engine.kind, &l.resolved, &data, port, proxy_port, l.bounds);
             // O navegador precisa achar sozinho o servidor de uma VPN que a pessoa ligou neste perfil: sem isso, nenhum site abriria.
-            let has_vpn = l.engine.kind != EngineKind::Light && extensions::for_profile(&l.store.extensions()?, l.profile).iter().any(|e| e.controls_proxy && !e.firefox_only);
-            if has_vpn {
+            if l.engine.kind != EngineKind::Light && has_vpn(&extensions::for_profile(&l.store.extensions()?, l.profile)) {
                 args.retain(|a| a != NO_LOOKUPS);
             }
             args.extend(l.headless.then(|| "--headless=new".into()));
@@ -371,9 +366,7 @@ impl Session {
                     l.resolved.versions = Some(full_versions(l.engine.kind, &ws_url, &product).await);
                 }
                 let (mut cdp, mut events) = Cdp::connect(&ws_url).await?;
-                // Uma demora não quer dizer que ele não saiba: só a recusa conta.
-                let refuses = |e: anyhow::Error| !format!("{e:#}").contains(&silent());
-                if takes_flag && !flagged && cdp.call("Extensions.getExtensions", json!({}), None).await.is_err_and(refuses) && !cdp.is_closed() {
+                if takes_flag && !flagged && cdp.call("Extensions.getExtensions", json!({}), None).await.is_err_and(|e| refuses(&e)) && !cdp.is_closed() {
                     // Um motor antigo não conhece estes comandos. Nenhum site foi aberto, e ele começa de novo já com as extensões.
                     ONLY_BY_FLAG.lock().unwrap().insert(program.clone());
                     flagged = true;
@@ -456,6 +449,7 @@ impl Session {
             _forwarder: l.forwarder,
             sound: Sound::new(l.everyone, l.profile.mute, l.engine.kind == EngineKind::Light),
             data_dir: l.store.dir().to_path_buf(),
+            browser_dir: data.clone(),
         });
         session.eco.get_ready(l.auto_eco);
         if let (true, Some(b), Some(w)) = (is_firefox, l.bounds, session.window()) {
@@ -470,8 +464,7 @@ impl Session {
 
         let extensions: &[(String, PathBuf)] = if is_firefox || flagged { &[] } else { &ext_dirs };
         // Uma aba nova nasceria fora da janela anônima, se a pessoa pediu uma.
-        let private = args.iter().any(|a| ["--incognito", "--inprivate", "--guest", "--tor"].iter().any(|o| a.to_lowercase().starts_with(o)));
-        let warned = !l.headless && !private && args.iter().any(|a| a == NO_LOOKUPS);
+        let warned = !l.headless && !is_private(&args) && args.iter().any(|a| a == NO_LOOKUPS);
         if let Err(e) = session.start_pages(l.profile, (inject_cookies, replace), &pinned, extensions, &data, warned).await {
             session.close().await;
             return Err(e);
@@ -801,7 +794,7 @@ impl Session {
         let own = self.data_dir.join("som");
         let mut found: Vec<_> = all["extensions"].as_array()?.iter().filter(|e| e["path"].as_str().is_none_or(|p| Path::new(p) != own)).map(|e| (text(&e["id"]), text(&e["name"]))).collect();
         // O navegador só conta as que o app pôs. As da loja têm cada uma a sua pasta.
-        for dir in std::fs::read_dir(self.data_dir.join("Default/Extensions")).into_iter().flatten().flatten() {
+        for dir in std::fs::read_dir(self.browser_dir.join("Default/Extensions")).into_iter().flatten().flatten() {
             let id = dir.file_name().to_string_lossy().to_string();
             if id.len() == 32 && !found.iter().any(|(f, _)| *f == id) {
                 found.push((id, String::new()));
@@ -856,23 +849,21 @@ impl Session {
 
     /// As abas, da usada por último para a mais antiga.
     async fn last_used(&self, order: &mut Vec<String>) -> Vec<Page> {
-        let mut pages = self.pages();
-        if let Some(known) = self.cdp.firefox_tabs() {
-            *order = known;
+        let pages = self.pages();
+        let fresh = if let Some(known) = self.cdp.firefox_tabs() {
+            Ok(known)
         } else if pages.len() > 1 {
             // Só esta lista vem ordenada por uso; a do protocolo, não.
             let list = async {
                 let url = format!("http://127.0.0.1:{}/json/list", self.port);
-                anyhow::Ok(self.http.get(url).send().await?.json::<Vec<Value>>().await?)
+                let list = self.http.get(url).send().await?.json::<Vec<Value>>().await?;
+                anyhow::Ok(list.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect())
             };
-            match list.await {
-                Ok(list) => *order = list.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect(),
-                // Um navegador ocupado não pode derrubar um roteiro: vale a última ordem conhecida.
-                Err(e) => tracing::warn!("ordem das abas de {}: {e:#}", self.profile_id),
-            }
-        }
-        pages.sort_by_key(|p| order.iter().position(|id| *id == p.target_id).unwrap_or(usize::MAX));
-        pages
+            list.await.inspect_err(|e| tracing::warn!("ordem das abas de {}: {e:#}", self.profile_id))
+        } else {
+            Ok(order.clone())
+        };
+        by_use(pages, order, fresh)
     }
 
     /// As que se dizem visíveis. Uma página travada não responde e fica de fora.
@@ -1273,6 +1264,20 @@ impl Drop for Automating {
 /// Este motor pode não ter os logins mais novos: a cópia dos cookies veio de um backup, ou do último usado, que era outro.
 fn needs_cookies(p: &Profile, e: &Engine) -> bool {
     p.restore_cookies || p.cookies_from != Some(e.kind) || p.cookies_engine.as_ref().is_some_and(|id| *id != e.id)
+}
+
+/// As abas na ordem de uso. Um navegador ocupado não pode derrubar um roteiro: sem a resposta dele, vale a última ordem conhecida.
+fn by_use(mut pages: Vec<Page>, order: &mut Vec<String>, fresh: Result<Vec<String>>) -> Vec<Page> {
+    if let Ok(fresh) = fresh {
+        *order = fresh;
+    }
+    pages.sort_by_key(|p| order.iter().position(|id| *id == p.target_id).unwrap_or(usize::MAX));
+    pages
+}
+
+/// O navegador não conhece o comando. Uma demora não quer dizer isso: só a recusa conta.
+fn refuses(e: &anyhow::Error) -> bool {
+    !format!("{e:#}").contains(&silent())
 }
 
 /// Põe as extensões no navegador. Uma que ele recusa não impede o perfil de abrir: devolve o que dizer dela.
@@ -1698,6 +1703,15 @@ fn saves_proxy(p: &Profile, engine: EngineKind, s: &Settings) -> bool {
     s.brave_saves_proxy && engine == EngineKind::Brave && p.proxy_id.is_some()
 }
 
+/// Se alguma das extensões do perfil leva a navegação deste Chromium por outro caminho. O motor leve não carrega nenhuma.
+fn has_vpn(on: &[Extension]) -> bool {
+    on.iter().any(|e| e.controls_proxy && !e.firefox_only)
+}
+
+fn is_private(args: &[String]) -> bool {
+    args.iter().any(|a| ["--incognito", "--inprivate", "--guest", "--tor"].iter().any(|o| a.to_lowercase().starts_with(o)))
+}
+
 fn arguments(p: &Profile, engine: EngineKind, r: &Resolved, data: &Path, port: u16, proxy_port: Option<u16>, bounds: Option<Rect>) -> Vec<String> {
     let mut a = vec![
         format!("--user-data-dir={}", data.display()),
@@ -1759,6 +1773,17 @@ pub fn download_dir(store: &Store, p: &Profile) -> PathBuf {
         Some(d) => d.into(),
         None => store.profile_dir(&p.id).join("downloads"),
     }
+}
+
+/// A pasta de downloads que dá para usar agora, já criada, e o que dizer se não é a escolhida: ela pode ser de um disco desligado, ou de
+/// outro computador, e a escolha fica para quando ela voltar. `base` é a pasta do perfil.
+fn reachable(chosen: PathBuf, base: &Path) -> Result<(PathBuf, Option<String>)> {
+    let (downloads, elsewhere) = match fs::create_dir_all(&chosen) {
+        Ok(()) => (chosen, None),
+        Err(_) => (base.join("downloads"), Some(t!("a pasta de downloads escolhida não está acessível ({}); por enquanto, os arquivos vão para a pasta do perfil", chosen.display()))),
+    };
+    fs::create_dir_all(&downloads).with_context(|| t!("a pasta de downloads não está acessível: {}", downloads.display()))?;
+    Ok((downloads, elsewhere))
 }
 
 fn prepare_data_dir(data: &Path, engine: EngineKind, p: &Profile, r: &Resolved, downloads: &Path) -> Result<()> {
@@ -2134,9 +2159,76 @@ fn wait_exit(pid: u32, limit: Duration) -> bool {
     }
 }
 
+/// Uma sessão sem navegador, para os testes: quem atende é o de `cdp::fake`.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+
+    pub fn page(id: &str, url: &str, opener: Option<&str>) -> Page {
+        Page { target_id: id.into(), session_id: id.into(), url: url.into(), title: String::new(), opener: opener.map(String::from), wanted: None, private: false, own_eco: None, eco: 0, resting: false, muted: false }
+    }
+
+    /// Em `dir` ficam a pasta do app, `app`, e a do navegador, `data`. O segundo retorno diz que ele fechou.
+    pub fn session(cdp: Arc<Cdp>, dir: &Path, pages: Vec<Page>) -> (Arc<Session>, watch::Sender<bool>) {
+        let (exit, exited) = watch::channel(false);
+        let session = Session {
+            profile_id: new_id(),
+            pid: 0,
+            port: 0,
+            ws_url: None,
+            zone: Zone::new(cdp.clone(), None),
+            cdp,
+            started_at: now(),
+            headless: true,
+            timezone: None,
+            problems: Default::default(),
+            events: broadcast::channel(64).0,
+            pages: Mutex::new(pages),
+            frames: Default::default(),
+            popups: Default::default(),
+            popups_asked: Default::default(),
+            finding_popups: Default::default(),
+            attached: Default::default(),
+            prepared: Default::default(),
+            context: Default::default(),
+            loading: Default::default(),
+            opening: Default::default(),
+            focused: Default::default(),
+            alive: watch::channel(Alive::default()).0,
+            eco_limit: watch::channel(0).0,
+            resting: Default::default(),
+            hidden: Default::default(),
+            left: Default::default(),
+            eco: Eco::default(),
+            group: Arc::new(Job::new(false).unwrap()),
+            settled: Default::default(),
+            shooting: Default::default(),
+            photo: Default::default(),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            cookies_file: dir.join("cookies.bin"),
+            last_cookies: Default::default(),
+            loaded: Default::default(),
+            visited: Default::default(),
+            tabs_file: dir.join("tabs.bin"),
+            tabs: Default::default(),
+            saving_tabs: Default::default(),
+            pinned: Default::default(),
+            automating: Default::default(),
+            opened: Instant::now(),
+            exited,
+            _forwarder: None,
+            sound: Sound::new(Default::default(), false, false),
+            data_dir: dir.join("app"),
+            browser_dir: dir.join("data"),
+        };
+        (Arc::new(session), exit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     #[test]
     fn nenhum_motor_se_declara_automatizado() {
@@ -2155,7 +2247,8 @@ mod tests {
 
     #[test]
     fn fixadas_valem_pela_lista_mais_nova() {
-        let dir = std::env::temp_dir().join(format!("colmeia-fixadas-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         fs::create_dir_all(dir.join("Default")).unwrap();
         let noted = |urls: &[&str]| fs::write(dir.join("Default/Secure Preferences"), json!({"pinned_tabs": urls.iter().map(|u| json!({"url": u})).collect::<Vec<_>>(), "outra": 1}).to_string()).unwrap();
         let (a, a1, b) = ("https://a.com/", "https://a.com/1", "https://b.com/");
@@ -2177,7 +2270,6 @@ mod tests {
         Pins { back: true, urls: vec![a1.into()] }.write(&dir).unwrap();
         noted(&[]);
         assert!(take_pinned(&dir).unwrap().is_empty() && !dir.join(PINNED).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2335,5 +2427,230 @@ mod tests {
         assert!(needs_cookies(&last(Some("cft-159")), &engine("brave", EngineKind::Brave)));
         assert!(!needs_cookies(&last(None), &new), "um perfil de antes, que não anotava o motor");
         assert!(needs_cookies(&Profile { restore_cookies: true, ..last(Some("cft-159")) }, &new), "restaurado de um backup");
+    }
+
+    /// Sem uma destas opções, o DNS, as chamadas ou a conta do Windows contariam aos sites quem é a pessoa. Os textos estão escritos à
+    /// mão: iguais às constantes do código, não notariam uma mudança nelas.
+    #[test]
+    fn o_navegador_nasce_preso_ao_proxy_e_isolado() {
+        const NAMES: &str = "--host-resolver-rules=MAP * ^NOTFOUND,EXCLUDE localhost,EXCLUDE *.localhost,EXCLUDE 127.0.0.1,EXCLUDE ::1,EXCLUDE [::1]";
+        let (direct, proxied) = (Profile::default(), Profile { proxy_id: Some("px".into()), ..Default::default() });
+        let real = Profile { fingerprint: Fingerprint { webrtc: WebRtc::Real, ..Default::default() }, ..proxied.clone() };
+        for engine in [EngineKind::Chrome, EngineKind::Chromium, EngineKind::Edge, EngineKind::Brave, EngineKind::Light] {
+            let calls = if engine == EngineKind::Light { "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" } else { "--webrtc-ip-handling-policy=disable_non_proxied_udp" };
+            for (p, proxy, wanted) in [(&proxied, Some(81), [true; 3]), (&real, Some(81), [true, false, false]), (&direct, Some(81), [true, false, false]), (&proxied, None, [false; 3])] {
+                let a = arguments(p, engine, &Resolved { webrtc: p.fingerprint.webrtc, ..Default::default() }, Path::new("d"), 20_001, proxy, None);
+                let has = |x: &str| a.iter().any(|a| a == x);
+                assert_eq!(["--proxy-server=http://127.0.0.1:81", calls, NAMES].map(has), wanted, "{engine:?}: {a:?}");
+                assert_eq!(["--proxy-", "--host-", "ip-handling-policy"].map(|x| a.iter().filter(|a| a.contains(x)).count()), wanted.map(usize::from), "{engine:?}: {a:?}");
+                for x in ["--user-data-dir=d", "--remote-debugging-port=20001", "--disable-default-apps", "--allow-pre-commit-input", "--disable-backgrounding-occluded-windows"] {
+                    assert!(has(x), "{engine:?} sem {x}");
+                }
+                assert!(!has("--enable-automation") && !has("--remote-debugging-pipe") && !has("--disable-renderer-backgrounding"));
+            }
+            let a = arguments(&Profile { keep_alive: true, block_images: true, ..Default::default() }, engine, &Resolved::default(), Path::new("d"), 20_001, None, None);
+            assert!(a.iter().any(|a| a == "--disable-renderer-backgrounding"));
+            // Só o motor leve precisa: os outros leem isso das preferências.
+            assert_eq!(a.iter().any(|a| a == "--blink-settings=imagesEnabled=false"), engine == EngineKind::Light);
+            let account = ["--allow-browser-signin=false", "--disable-sync"].map(|x| a.iter().any(|a| a == x));
+            assert_eq!(account, [engine == EngineKind::Edge; 2]);
+            let off: Vec<_> = a.iter().filter_map(|a| a.strip_prefix("--disable-features=")).collect();
+            assert_eq!(off.len(), usize::from(engine != EngineKind::Light), "o navegador só lê o último: {off:?}");
+            if engine == EngineKind::Edge {
+                for x in ["MediaRouter", "msImplicitSignin", "msAllowMSAPrtSSOForNonMSAProfile", "msAutoToggleMSAPrtSSOForNonMSAProfile", "msAutoToggleAADPrtSSOForNonAADProfile", "msEdgeOnRampImport"] {
+                    assert!(off[0].split(',').any(|o| o == x), "{x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pasta_do_navegador_e_preparada_antes_de_abrir() {
+        let temp = Temp::new();
+        let base = temp.0.clone();
+        let downloads = base.join("baixados");
+        let (direct, proxied) = (Profile::default(), Profile { proxy_id: Some("px".into()), ..Default::default() });
+        let open = |name: &str, engine, p: &Profile| {
+            let dir = base.join(name);
+            prepare_data_dir(&dir, engine, p, &Resolved { webrtc: p.fingerprint.webrtc, ..Default::default() }, &downloads).unwrap();
+            (read_json(&dir.join("Default/Preferences")), read_json(&dir.join("Local State")))
+        };
+
+        let (prefs, state) = open("brave", EngineKind::Brave, &direct);
+        assert_eq!((&prefs["download"]["prompt_for_download"], &prefs["download"]["default_directory"], &prefs["savefile"]["default_directory"]), (&json!(false), &json!(downloads), &json!(downloads)));
+        assert_eq!((&prefs["media_router"]["enable_media_router"], &prefs["brave"]["enable_media_router_on_restart"]), (&json!(false), &json!(false)), "procuraria aparelhos na rede da casa");
+        assert_eq!((&state["background_mode"]["enabled"], &state["dns_over_https"], &prefs["alternate_error_pages"]), (&json!(false), &Value::Null, &Value::Null));
+        assert_eq!((&prefs["webrtc"]["ip_handling_policy"], &prefs["webrtc"]["nonproxied_udp_enabled"]), (&json!("default"), &json!(true)));
+
+        // Com proxy, nem as chamadas nem as buscas de nomes saem por fora dele.
+        let (prefs, state) = open("chrome", EngineKind::Chrome, &proxied);
+        assert_eq!((&state["dns_over_https"]["mode"], &prefs["alternate_error_pages"]["enabled"]), (&json!("off"), &json!(false)));
+        assert_eq!(prefs["webrtc"], json!({"ip_handling_policy": "disable_non_proxied_udp", "multiple_routes_enabled": false, "nonproxied_udp_enabled": false}));
+        let real = Profile { fingerprint: Fingerprint { webrtc: WebRtc::Real, ..Default::default() }, ..proxied.clone() };
+        assert_eq!(open("chrome", EngineKind::Chrome, &real).0["webrtc"]["ip_handling_policy"], "default", "a pessoa mudou de ideia");
+
+        // O Edge não entrega a conta do Windows.
+        let (prefs, _) = open("edge", EngineKind::Edge, &direct);
+        assert_eq!((&prefs["signin"]["allowed"], &prefs["signin"]["allowed_on_next_startup"], &prefs["edge"]["profile_sso_option"]), (&json!(false), &json!(false), &json!(0)));
+        assert_eq!((&prefs["edge"]["msa_sso_info"]["allow_for_non_msa_profile"], &prefs["edge"]["profile_sso_info"]["allow_msa_sso_login_hint"]), (&json!(false), &json!(false)));
+
+        // O que a pessoa escolheu no navegador fica, e as abas de antes, que quem reabre é o app, não.
+        let old = base.join("usado/Default");
+        fs::create_dir_all(old.join("Sessions")).unwrap();
+        fs::write(old.join("Sessions/Tabs_1"), "abas").unwrap();
+        fs::write(old.join("Preferences"), r#"{"download":{"prompt_for_download":true},"da_pessoa":{"a":1},"profile":{"exit_type":"Crashed"}}"#).unwrap();
+        fs::write(base.join("usado/Local State"), r#"{"os_crypt":{"encrypted_key":"chave"}}"#).unwrap();
+        let (prefs, state) = open("usado", EngineKind::Brave, &proxied);
+        assert_eq!((&prefs["download"]["prompt_for_download"], &prefs["da_pessoa"], &prefs["profile"]["exit_type"]), (&json!(true), &json!({"a": 1}), &json!("Normal")));
+        assert_eq!((&state["os_crypt"]["encrypted_key"], &state["dns_over_https"]["mode"]), (&json!("chave"), &json!("off")));
+        assert!(!old.join("Sessions").exists(), "o Brave reabriria as abas, e elas dobrariam");
+    }
+
+    /// Escritas de outro jeito, algumas passavam. A lista está escrita à mão para notar uma que saia da do código.
+    #[test]
+    fn nenhuma_opcao_reservada_passa() {
+        for bad in [
+            "--profile=x", "--P", "--p", "--no-remote", "--new-instance", "--marionette", "--migration", "--safe-mode", "--createprofile=x", "--setdefaultbrowser", "--no-proxy-server",
+            "--proxy-bypass-list=*", "--proxy-pac-url=x", "--host-resolver-rules=x", "--host-rules=x", "--user-data-dir=x", "--profile-directory=x", "--load-extension=x", "--disable-extensions-except=x",
+            "--remote-debugging-pipe", "--headless", "--enable-automation", "--enable-sync", "--allow-browser-signin=true", "--window-name=x",
+        ] {
+            assert!(check_args(&["--disable-gpu".into(), bad.into()]).is_err(), "{bad}");
+        }
+        for good in ["--force-dark-mode", "--disable-gpu", "--password-store=basic", "--incognito", "--lang=pt"] {
+            assert!(check_args(&[good.into()]).is_ok(), "{good}");
+        }
+    }
+
+    /// Perfis abertos juntos sorteavam a mesma porta, e um navegador respondia pelo outro.
+    #[test]
+    fn portas_sorteadas_juntas_nao_se_repetem() {
+        // Sem a conferência, 3000 sorteios em 15 mil portas só escapariam por acaso uma vez em 100 mil.
+        let ports: Vec<u16> = (0..3000).map(|_| free_port().unwrap()).collect();
+        assert!(ports.iter().all(|p| (20_000..35_000).contains(p)), "fora dela, o Windows poderia dar a porta a outro programa");
+        // O app lembra as 100 últimas, e outros testes sorteiam ao mesmo tempo.
+        let twice = ports.iter().enumerate().find(|(i, p)| ports[i.saturating_sub(60)..*i].contains(p));
+        assert_eq!(twice, None);
+    }
+
+    /// Gravadas a cada abertura e por cima, uma queda no meio as deixava pela metade, sem a chave das senhas.
+    #[test]
+    fn preferencias_iguais_nao_sao_regravadas_e_a_troca_e_inteira() {
+        use std::{os::windows::fs::OpenOptionsExt, time::SystemTime};
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Local State");
+        fs::write(&f, r#"{"os_crypt":{"encrypted_key":"chave"},"background_mode":{"enabled":false}}"#).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options().write(true).open(&f).unwrap().set_modified(old).unwrap();
+        let (written, before) = (|| fs::metadata(&f).unwrap().modified().unwrap(), fs::read(&f).unwrap());
+        let old = written();
+        merge_json(&f, json!({"background_mode": {"enabled": false}})).unwrap();
+        assert_eq!(written(), old, "nada mudou, e foi gravado");
+        // Quem o prende assim deixa ler e gravar, mas não trocar: uma gravação por cima daria certo.
+        let held = fs::File::options().read(true).share_mode(3).open(&f).unwrap();
+        assert!(merge_json(&f, json!({"dns_over_https": {"mode": "off"}})).is_err(), "gravou por cima");
+        assert_eq!(fs::read(&f).unwrap(), before);
+        drop(held);
+        merge_json(&f, json!({"dns_over_https": {"mode": "off"}})).unwrap();
+        assert_eq!(read_json(&f), json!({"os_crypt": {"encrypted_key": "chave"}, "background_mode": {"enabled": false}, "dns_over_https": {"mode": "off"}}));
+    }
+
+    /// Com uma VPN só do Firefox, o Chromium perdia a regra que deixa os nomes com o proxy.
+    #[test]
+    fn vpn_e_janela_anonima_na_abertura() {
+        let ext = |controls_proxy, firefox_only| Extension { controls_proxy, firefox_only, ..Default::default() };
+        assert!(has_vpn(&[ext(false, false), ext(true, false)]));
+        assert!(!has_vpn(&[ext(true, true), ext(false, false), ext(false, true)]) && !has_vpn(&[]));
+        for private in ["--incognito", "--Incognito", "--inprivate", "--guest", "--tor"] {
+            assert!(is_private(&["--no-first-run".into(), private.into()]), "{private}");
+        }
+        for engine in [EngineKind::Chrome, EngineKind::Edge, EngineKind::Light] {
+            assert!(!is_private(&arguments(&Profile::default(), engine, &Resolved::default(), Path::new("d"), 20_001, Some(81), None)), "{engine:?}");
+        }
+    }
+
+    /// Um arquivo estragado, ou de outro usuário do Windows, impedia o perfil de abrir.
+    #[tokio::test]
+    async fn cookies_ilegiveis_viram_aviso_e_nao_erro() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.bin");
+        let p = Profile { reopen_tabs: true, ..Default::default() };
+        // O que chegou ao navegador, e quantos avisos ficaram na tela.
+        let open = async |how: (bool, bool)| {
+            let (mut browser, cdp, _events) = crate::cdp::fake::open(|ask| Some(if ask["method"] == "Runtime.evaluate" { json!({"result": {"value": false}}) } else { json!({}) })).await;
+            let (s, _exit) = fake::session(cdp.clone(), &dir, vec![fake::page("a", "about:blank", None)]);
+            s.start_pages(&p, how, &[], &[], &dir, false).await.unwrap();
+            let sent = browser.so_far(&cdp).await.into_iter().filter(|a| a["method"].as_str().unwrap().starts_with("Storage."));
+            let sent = sent.map(|a| (a["method"].as_str().unwrap()[8..].to_string(), a["params"]["cookies"].as_array().into_iter().flatten().map(|c| c["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()));
+            let problems = s.problems.lock().unwrap().len();
+            (sent.collect::<Vec<_>>(), problems)
+        };
+        let sent = |what: &str, names: &[&str]| (what.to_string(), names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(open((false, false)).await, (vec![], 0), "sem arquivo");
+        fs::write(&file, "isto o Windows não decifra").unwrap();
+        // Os que o navegador ainda tem também não podem ser apagados.
+        assert_eq!(open((true, true)).await, (vec![], 1));
+        cookies::write(&file, &[json!({"name": "lembrado", "value": "1", "domain": "x.com", "expires": 2e9}), json!({"name": "da-sessao", "value": "2", "domain": "x.com"})]).unwrap();
+        assert_eq!(open((true, true)).await, (vec![sent("clearCookies", &[]), sent("setCookies", &["lembrado", "da-sessao"])], 0));
+        assert_eq!(open((false, false)).await, (vec![sent("setCookies", &["da-sessao"])], 0), "os outros ele mesmo lembra");
+    }
+
+    /// Com o pendrive dela desligado, o perfil não abria.
+    #[test]
+    fn pasta_de_downloads_que_sumiu_nao_impede_de_abrir() {
+        let temp = Temp::new();
+        let base = temp.0.clone();
+        let (own, good, file) = (base.join("downloads"), base.join("escolhida/nova"), base.join("arquivo"));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(&file, "").unwrap();
+        let gone = file.join("pasta");
+        let (dir, told) = reachable(gone.clone(), &base).unwrap();
+        assert!(dir == own && own.is_dir() && told.unwrap().contains(&*gone.to_string_lossy()));
+        assert_eq!(reachable(good.clone(), &base).unwrap(), (good.clone(), None));
+        assert_eq!(reachable(own.clone(), &base).unwrap(), (own, None));
+        assert!(good.is_dir());
+    }
+
+    #[test]
+    fn sem_resposta_vale_a_ultima_ordem_das_abas() {
+        let (mut order, all) = (vec![], |ids: &str| ids.split(' ').map(|id| fake::page(id, "", None)).collect::<Vec<_>>());
+        let mut used = |open: &str, fresh: Result<&str>| by_use(all(open), &mut order, fresh.map(|f| f.split(' ').map(String::from).collect())).iter().map(|p| p.target_id.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(used("a b c", Ok("b a c")), "b a c");
+        assert_eq!(used("a b c", Err(anyhow::anyhow!("ocupado"))), "b a c", "voltaria à ordem em que nasceram");
+        // Uma que fechou e uma que ele ainda não conhece.
+        assert_eq!(used("nova a c", Err(anyhow::anyhow!("ocupado"))), "a c nova");
+        assert_eq!(used("nova a c", Ok("nova c a")), "nova c a");
+    }
+
+    /// O navegador não conta as da loja, e elas eram procuradas na pasta do app: com perfis de extensões diferentes tidos por iguais, o
+    /// sincronizador podia apertar a errada.
+    #[tokio::test]
+    async fn as_extensoes_da_loja_entram_na_conta() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let (from_app, from_store) = ("a".repeat(32), "b".repeat(32));
+        for path in [format!("data/Default/Extensions/{from_store}/1.0"), format!("data/Default/Extensions/{from_app}/2.0"), "data/Default/Extensions/Temp".into()] {
+            fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        let list = json!({"extensions": [{"id": from_app, "name": "Carteira", "path": dir.join("app/extensions/x")}, {"id": "c".repeat(32), "name": "Som", "path": dir.join("app/som")}]});
+        let (_browser, cdp, _events) = crate::cdp::fake::open(move |_| Some(list.clone())).await;
+        let (s, _exit) = fake::session(cdp, &dir, vec![]);
+        assert_eq!(s.extensions().await.unwrap(), [(from_app, "Carteira".to_string()), (from_store, String::new())]);
+    }
+
+    /// Num computador ocupado, a abertura recomeçava com as extensões na partida, como num navegador antigo.
+    #[tokio::test]
+    async fn demora_nao_e_recusa() {
+        let (mut browser, cdp, _events) = crate::cdp::fake::open(|_| None).await;
+        let ask = || cdp.send("Extensions.getExtensions", json!({}), None).unwrap();
+        assert!(!refuses(&ask().wait(Duration::from_millis(1)).await.unwrap_err()));
+        browser.next().await;
+        let refused = ask();
+        let asked = browser.next().await;
+        browser.refuse(&asked, "'Extensions.getExtensions' wasn't found");
+        assert!(refuses(&refused.wait(Duration::from_secs(2)).await.unwrap_err()));
     }
 }

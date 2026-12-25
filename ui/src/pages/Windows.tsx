@@ -9,7 +9,7 @@ import { rich } from '../rich';
 import { LocalTag } from '../Local';
 import { SoloNote, SoundButton } from '../Sound';
 import { call, useApp } from '../store';
-import { gridColumns } from '../arrange';
+import { gridColumns, leader } from '../arrange';
 import type { Arrange, Monitor, SyncOptions } from '../types';
 import { Button, Empty, Field, IconButton, Unread } from '../ui';
 import { Alive, Overview } from './Overview';
@@ -47,7 +47,7 @@ export function Windows({ start }: { start?: string }) {
   // As sem janela e as do modo jogos não têm o que esconder; as escondidas não têm o que organizar.
   const movable = open.filter(({ p, s }) => ids.includes(p.id) && !s.headless && !inGames.has(p.id));
   const onScreen = movable.filter(({ s }) => !s.hidden).length;
-  const lead = sync?.master ?? (ids.includes(master) ? master : (movable.find(({ s }) => !s.hidden)?.p.id ?? ids[0]));
+  const lead = leader({ syncing: sync?.master, chosen: master, ids, onScreen: movable.filter(({ s }) => !s.hidden).map(({ p }) => p.id) });
   const leadName = data.profiles.find((p) => p.id === lead)?.name ?? '';
   const act = (action: string, list = ids) => attempt(() => call('windows_action', { ids: list, action }));
 

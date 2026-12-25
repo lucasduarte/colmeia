@@ -117,9 +117,10 @@ mod tests {
             all.iter().enumerate().flat_map(|(i, a)| all[..i].iter().map(move |b| a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt())).fold(f32::MAX, f32::min)
         };
         assert!(near(&first) >= ALIKE, "duas das primeiras 24 se confundem: {}", near(&first));
-        let rest: Vec<String> = (0..3000).map(|_| c.next()).collect();
+        // Depois de uns 3000 perfis, todos os outros saíam da mesma cor.
+        let rest: Vec<String> = (0..5000).map(|_| c.next()).collect();
         let all: HashSet<&String> = first.iter().chain(&rest).collect();
-        assert_eq!(all.len(), 3024, "cor repetida");
+        assert_eq!(all.len(), 5024, "cor repetida");
     }
 
     #[test]

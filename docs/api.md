@@ -33,7 +33,7 @@ when it closes. Profiles go to the trash.
 | `POST /windows/hide` | `{"profileIds": ["…"], "hidden": true}`; without profiles, hides them all and cuts the sound | |
 | `GET`, `POST`, `DELETE /sync`; `POST /sync/pause` | `POST /sync`: `{"master": "…", "followers": ["…"]}` | `GET`: sync state; `pause`: `paused` |
 | `GET /scripts` | | scripts |
-| `POST /scripts/{id}/run` | `{"profileIds": ["…"], "atOnce": 3, "closeAfter": true, "headless": true, "dataFile": "C:\\data.xlsx", "dataMode": "all"}` | `runId` |
+| `POST /scripts/{id}/run` | `{"profileIds": ["…"], "atOnce": 3, "closeAfter": true, "headless": true, "light": true, "dataFile": "C:\\data.xlsx", "dataMode": "all"}` | `runId` |
 | `GET /runs`, `GET /runs/{id}`, `POST /runs/{id}/cancel` | | runs and extracted data |
 | `GET /usage?days=7` | | data usage by profile, site and day |
 

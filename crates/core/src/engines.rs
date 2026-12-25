@@ -21,6 +21,8 @@ const CFT_VERSIONS: &str =
 const CFT_STABLE: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
 const CFT_FILES: &str = "https://storage.googleapis.com/chrome-for-testing-public/";
 const LIGHT_EXE: &str = "chrome-headless-shell.exe";
+/// Entre uma tentativa e outra de apagar um motor.
+const RETRY: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 200 });
 
 pub fn detect_system() -> Vec<Engine> {
     let candidates = [
@@ -234,7 +236,7 @@ pub(crate) async fn discard(dir: &Path) -> Result<()> {
         if std::fs::rename(dir, &old).is_ok() {
             return tokio::task::spawn_blocking(move || std::fs::remove_dir_all(old)).await?.context(t!("apagar o motor antigo"));
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(RETRY).await;
     }
     bail!("feche os perfis que usam este motor e tente de novo")
 }
@@ -384,6 +386,7 @@ pub(crate) fn file_version(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::Temp;
 
     #[test]
     fn le_lista_de_versoes() {
@@ -407,7 +410,8 @@ mod tests {
     /// Motores vindos de um backup: o caminho passa para a pasta deste computador, e nada escapa dela.
     #[test]
     fn adota_os_motores_de_outro_computador() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let store = Store::open(&dir).unwrap();
         let e = |id: &str, kind, path: &str, origin: &str| Engine { id: id.into(), name: id.into(), kind, path: path.into(), version: "1".into(), origin: origin.into() };
         let from = [
@@ -429,14 +433,13 @@ mod tests {
         assert_eq!(gone.iter().find(|e| e.id == "leve-1").unwrap().name, "Motor leve", "o nome veio da língua do outro computador");
         assert!(resolve(&store, Some("cft-150.0.1")).unwrap_err().to_string().contains("baixe de novo em Motores"));
         assert!(light(&store).is_err());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// O segundo pedido é recusado antes de tocar nos arquivos do primeiro, e a vez volta quando ele acaba.
     #[test]
     fn um_download_por_motor_de_cada_vez() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let store = Store::open(&dir).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let base = store.dir().join("engines");
@@ -451,17 +454,62 @@ mod tests {
         assert!(parts.iter().all(|p| std::fs::read_to_string(p).unwrap() == "metade"), "o segundo pedido mexeu no arquivo do primeiro");
         drop(first);
         assert!(reserve(&base.join("cft-1")).is_ok() && reserve(&base.join(&camoucat)).is_ok());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn recusa_download_de_outra_origem() {
-        let dir = std::env::temp_dir().join(format!("colmeia-{}", new_id()));
+        let temp = Temp::new();
+        let dir = temp.0.clone();
         let store = Store::open(&dir).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         assert!(rt.block_on(download(&store, "1", "https://exemplo.com/a.zip", |_, _| {})).is_err());
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Apagar direto levava os arquivos livres e parava no que estava em uso: o navegador não abria mais.
+    #[test]
+    fn motor_em_uso_fica_inteiro() {
+        let temp = Temp::new();
+        let base = temp.0.clone();
+        let dir = base.join("cft-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.txt", "b.dll"] {
+            std::fs::write(dir.join(n), n).unwrap();
+        }
+        // 1 deixa os outros lerem, mas não apagarem, como o Windows faz com um programa aberto.
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1).open(dir.join("b.dll")).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let told = rt.block_on(discard(&dir)).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(told.contains("feche os perfis que usam este motor"), "{told}");
+        assert!(["a.txt", "b.dll"].iter().all(|n| std::fs::read_to_string(dir.join(n)).is_ok_and(|t| t == *n)), "sobrou um motor pela metade");
+        drop(held);
+        rt.block_on(discard(&dir)).unwrap();
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    }
+
+    /// Nascia outro motor, e os perfis continuavam no que não existia mais.
+    #[test]
+    fn apontar_o_arquivo_conserta_o_mesmo_motor() {
+        let temp = Temp::new();
+        let dir = temp.0.clone();
+        let store = Store::open(&dir).unwrap();
+        let exe = |name: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, b"").unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        let (old, new, other) = (exe("thorium.exe"), exe("novo.exe"), exe("brave.exe"));
+        let made = add_custom(&store, "Meu", &old).unwrap();
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(missing(&store).unwrap(), [made.clone()]);
+        assert!(resolve(&store, Some(&made.id)).unwrap_err().to_string().contains("aponte o arquivo de novo"));
+        assert!(point(&store, &made.id, &other).unwrap_err().to_string().contains("outro tipo de navegador"));
+        let fixed = point(&store, &made.id, &new).unwrap();
+        assert_eq!(fixed, Engine { path: new.clone(), ..made.clone() });
+        assert!(store.added_engines().unwrap() == [fixed.clone()] && missing(&store).unwrap().is_empty());
+        assert_eq!(resolve(&store, Some(&made.id)).unwrap(), fixed);
+        save(&store, "cft-1".into(), "C".into(), EngineKind::Chromium, Path::new(&old), "1".into(), "downloaded").unwrap();
+        for id in ["cft-1", "nada"] {
+            assert_eq!(point(&store, id, &new).unwrap_err().to_string(), "motor não encontrado", "{id}");
+        }
     }
 }

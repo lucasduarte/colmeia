@@ -66,3 +66,31 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+
+    /// Um vídeo dura horas na mesma conexão, e o consumo é gravado de tempos em tempos.
+    #[tokio::test]
+    async fn conexao_longa_continua_contando_depois_de_cada_leitura() {
+        let meter = Meter::default();
+        let take = || meter.take();
+        let of = |up, down| vec![("loja.com".to_string(), up, down)];
+        let (inner, mut site) = duplex(64);
+        let mut long = Counted { inner, count: Some(meter.site("www.loja.com")) };
+        long.write_all(&[0; 5]).await.unwrap();
+        assert_eq!((take(), take()), (of(5, 0), vec![]));
+        long.write_all(&[0; 7]).await.unwrap();
+        site.write_all(&[0; 3]).await.unwrap();
+        long.read_exact(&mut [0; 3]).await.unwrap();
+        assert_eq!((take(), take()), (of(7, 3), vec![]), "a conexão que já estava aberta deixou de contar");
+        // Outra, para o mesmo site por outro endereço. Só conta o que coube.
+        let (inner, _site) = duplex(4);
+        let mut short = Counted { inner, count: Some(meter.site("loja.com")) };
+        assert_eq!(short.write(&[0; 10]).await.unwrap(), 4);
+        long.write_all(&[0; 1]).await.unwrap();
+        assert_eq!(take(), of(5, 0));
+    }
+}

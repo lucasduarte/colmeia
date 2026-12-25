@@ -377,7 +377,7 @@ impl Eyes {
             let i = pick(&same.iter().map(|n| (n.id.as_str(), n.name.as_str())).collect::<Vec<_>>(), &row, s, twins)?;
             at = same.swap_remove(i);
         }
-        (at.is_seen() && (at.focusable || !spot.focusable)).then_some(at)
+        can_press(at.is_seen(), at.focusable, spot.focusable).then_some(at)
     }
 
     /// As peças de um balão, sem entrar numa página que esteja dentro dele.
@@ -392,6 +392,16 @@ impl Eyes {
         parts.retain(|p| !p.is_empty());
         Bubble { window, parts }
     }
+}
+
+/// O navegador guarda na janela botões que não mostra, ou que estão desligados. `wanted`: na principal ele podia receber o foco.
+fn can_press(seen: bool, focusable: bool, wanted: bool) -> bool {
+    seen && (focusable || !wanted)
+}
+
+/// Se o clique na principal fez alguma coisa: um botão de voltar desligado não volta.
+fn acts(s: &Spot) -> bool {
+    s.focusable || s.walk().is_none()
 }
 
 fn row_of(all: &[Node]) -> String {
@@ -615,6 +625,22 @@ pub fn click_at(x: i32, y: i32, leave: bool) {
 #[derive(Default)]
 pub(crate) struct Finger(Option<(POINT, Instant, Click)>);
 
+/// Com Ctrl, Shift ou Alt o mesmo botão faz outra coisa, como abrir outra aba.
+fn counts(spot: Option<Spot>, combined: bool) -> Option<Spot> {
+    spot.filter(|_| !combined)
+}
+
+/// Arrastar não é clicar, nem segurar um botão que anda pelas páginas.
+fn is_click(from: POINT, to: POINT, held: Duration, walks: bool) -> bool {
+    (from.x - to.x).abs() < 12 && (from.y - to.y).abs() < 12 && (!walks || held < HOLD)
+}
+
+/// Os avisos de que o botão principal do mouse desceu e subiu. O Windows conta aqui o botão de verdade, sem a troca que um canhoto pode ter
+/// pedido.
+fn main_button(swapped: bool) -> (u32, u32) {
+    if swapped { (RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP) } else { (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP) }
+}
+
 /// Descobre em que se clicou na janela principal.
 pub(crate) struct Ears {
     eyes: Eyes,
@@ -653,17 +679,14 @@ impl Ears {
         let (spot, window, before, inside) = self.look(at)?;
         // SAFETY: só lê três teclas, na hora do clique.
         let combined = [VK_CONTROL, VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0);
-        // Com Ctrl ou Shift o mesmo botão faz outra coisa, como abrir outra aba.
-        let spot = spot.filter(|_| !combined);
+        let spot = counts(spot, combined);
         finger.0 = spot.clone().map(|spot| (at, Instant::now(), Click { spot, window, before, clipboard: clipboard() }));
         (!inside).then_some(Tap::Down(spot))
     }
 
     fn up(&self, finger: &mut Finger, x: i32, y: i32) -> Option<Tap> {
         let (from, since, click) = finger.0.take()?;
-        // Arrastar não é clicar.
-        let is_click = (from.x - x).abs() < 12 && (from.y - y).abs() < 12 && (click.spot.walk().is_none() || since.elapsed() < HOLD);
-        is_click.then_some(Tap::Click(click))
+        is_click(from, POINT { x, y }, since.elapsed(), click.spot.walk().is_some()).then_some(Tap::Click(click))
     }
 
     /// O botão, a janela do navegador, os balões que ela tem e se o ponto está num deles.
@@ -687,8 +710,7 @@ impl Ears {
         let parts = before.iter().find(|b| b.window == root).map(|b| b.parts.clone()).unwrap_or_default();
         let menus = before.iter().filter(|b| is_menu(b.window)).count();
         let spot = spot.map(|(steps, focusable)| Spot { steps, inside, focusable, parts, menus });
-        // Um botão de voltar desligado não volta.
-        let spot = spot.filter(|s| s.focusable || s.walk().is_none());
+        let spot = spot.filter(acts);
         // O navegador fecharia sozinho o balão da extensão, mas o deixa aberto enquanto o app o acompanha. Se foi no ícone de uma
         // extensão, quem o fecha é o próprio ícone.
         if !inside && !spot.as_ref().is_some_and(|s| s.steps.last().is_some_and(|l| is_extension(&l.class))) {
@@ -761,10 +783,8 @@ fn listen(ears: &Ears, out: &UnboundedSender<Tap>, busy: &AtomicBool) {
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.message == WM_INPUT {
             let buttons = buttons(HRAWINPUT(msg.lParam.0 as _));
-            // Aqui o Windows conta o botão de verdade, sem a troca que um canhoto pode ter pedido.
             // SAFETY: só lê um ajuste.
-            let is_swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-            let (down, up) = if is_swapped { (RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP) } else { (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP) };
+            let (down, up) = main_button(unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0);
             if buttons & down != 0 {
                 ears.press(&mut finger, msg.pt.x, msg.pt.y, out, busy);
             }
@@ -794,6 +814,7 @@ fn buttons(from: HRAWINPUT) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Input::GetRegisteredRawInputDevices;
 
     fn step(class: &str, id: &str, name: &str, nth: usize, of: usize) -> Step {
         Step { class: class.into(), id: id.into(), name: name.into(), nth, of, others: vec!["Bookmark".into()], row: "igual".into() }
@@ -896,5 +917,78 @@ mod tests {
             assert!(!is_left_out(class), "{class}");
         }
         assert_eq!((plain_class("EdgeToolbarView"), plain_class("BraveLocationBarView"), plain_class("Edgeless")), ("ToolbarView", "LocationBarView", "Edgeless"));
+    }
+
+    /// Segurar o botão de voltar abre a lista de páginas, arrastar muda uma aba de lugar, e com Ctrl a página abre noutra aba: nas outras
+    /// janelas, tudo isso virava um clique comum.
+    #[test]
+    fn segurar_arrastar_ou_clicar_com_ctrl_nao_e_um_clique() {
+        let click = |x, y, ms, walks| is_click(POINT { x: 100, y: 100 }, POINT { x: 100 + x, y: 100 + y }, Duration::from_millis(ms), walks);
+        assert!(click(0, 0, 50, true) && click(11, -11, 399, true), "a mão treme");
+        for (x, y) in [(12, 0), (-12, 0), (0, 12), (0, -12), (300, 5)] {
+            assert!(!click(x, y, 50, false) && !click(x, y, 50, true), "arrastou {x},{y}");
+        }
+        assert!(!click(0, 0, 400, true) && click(0, 0, 5000, false), "só nos de voltar e avançar segurar faz outra coisa");
+        let spot = Click::on("ReloadButton").spot;
+        assert_eq!((counts(Some(spot.clone()), false), counts(Some(spot.clone()), true), counts(None, false)), (Some(spot), None, None));
+        assert_eq!(main_button(false), (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP));
+        assert_eq!(main_button(true), (RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP), "o de um canhoto");
+    }
+
+    /// Ao trocar de janela principal, o antigo saía depois de o novo entrar e levava o registro dele: nenhum clique na barra se repetia.
+    /// Só registra que quer ouvir, por um processo que não existe: nenhum clique da pessoa conta.
+    #[test]
+    fn o_sincronizador_antigo_nao_desliga_o_mouse_do_novo() {
+        let start = || {
+            let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+            Watch::start(u32::MAX, tx, Default::default()).unwrap()
+        };
+        /// A janela que recebe o mouse deste programa.
+        fn listener() -> Option<isize> {
+            let (mut all, mut n) = ([RAWINPUTDEVICE::default(); 8], 8);
+            // SAFETY: `all` tem o tamanho informado.
+            let found = unsafe { GetRegisteredRawInputDevices(Some(all.as_mut_ptr()), &mut n, size_of::<RAWINPUTDEVICE>() as u32) };
+            all.iter().take(found as usize).find(|d| (d.usUsagePage, d.usUsage) == (1, 2)).map(|d| d.hwndTarget.0 as isize)
+        }
+        let ended = |hwnd: isize| {
+            let started = Instant::now();
+            // SAFETY: só pergunta se a janela ainda existe.
+            while unsafe { IsWindow(Some(HWND(hwnd as _))) }.as_bool() {
+                assert!(started.elapsed() < Duration::from_secs(5), "o escutador não terminou");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let old = start();
+        let first = listener().unwrap();
+        let new = start();
+        let second = listener().unwrap();
+        assert_ne!(first, second);
+        drop(old);
+        ended(first);
+        assert_eq!(listener(), Some(second), "o novo ficou sem o mouse");
+        drop(new);
+        ended(second);
+        assert_eq!(listener(), None, "o mouse continuou sendo ouvido com o sincronizador desligado");
+    }
+
+    #[test]
+    fn botao_escondido_ou_desligado_nao_e_apertado() {
+        for (seen, focusable, wanted, ok) in [
+            (true, true, true, true),
+            // O navegador o guarda na janela, mas não o mostra, ou o deixou desligado.
+            (true, false, true, false),
+            (false, true, true, false),
+            (false, false, true, false),
+            // Na principal ele também não recebia o foco: não quer dizer nada.
+            (true, false, false, true),
+            (true, true, false, true),
+            (false, true, false, false),
+            (false, false, false, false),
+        ] {
+            assert_eq!(can_press(seen, focusable, wanted), ok, "{seen} {focusable} {wanted}");
+        }
+        let spot = |class: &str, focusable| Spot { focusable, ..Click::on(class).spot };
+        assert!(!acts(&spot("BackForwardButton", false)) && !acts(&spot("ReloadButton", false)), "um botão de voltar desligado não volta");
+        assert!(acts(&spot("BackForwardButton", true)) && acts(&spot("PageActionView", false)));
     }
 }

@@ -3,14 +3,11 @@ import { ArrowDown, ArrowUp, FolderOpen, Plus, SlidersHorizontal, Timer, X } fro
 import { Fragment, useState, type ReactNode } from 'react';
 import { plural, t } from '../lang';
 import { rich } from '../rich';
-import { become, blocksOf, byText, canBecome, count, gaps, GROUPS, inside, loose, make, move, names, paced, pause, pauses, pauseTime, retimed, slot, summary, tight, withIds } from '../steps';
+import { become, blocksOf, byText, canBecome, COMPARE, count, gaps, GROUPS, inside, KEYS, loose, make, move, names, paced, pause, pauses, pauseTime, retimed, slot, summary, tight, withIds } from '../steps';
 import { lostEngine } from '../pending';
 import { call, useApp } from '../store';
 import type { Condition, Script, Step } from '../types';
 import { Button, Confirm, Dialog, Field, IconButton, NumberInput, Toggle, useLeave } from '../ui';
-
-const KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'];
-const COMPARE = { equals: t('é igual a'), differs: t('é diferente de'), contains: t('contém'), lacks: t('não contém'), greater: t('é maior que'), less: t('é menor que'), empty: t('está vazio'), filled: t('não está vazio'), matches: t('combina com a expressão') };
 
 const focus = (uid: number | undefined, what: string) => setTimeout(() => {
   const el = document.querySelector<HTMLElement>(`[data-step="${uid}"] > .step ${what}`);

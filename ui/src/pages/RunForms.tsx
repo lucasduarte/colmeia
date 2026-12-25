@@ -1,12 +1,13 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { FileSpreadsheet, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { clock, gap, hourStyle, lang, list, locale, plural, t, week } from '../lang';
+import { gap, plural, t, week } from '../lang';
 import { rich } from '../rich';
 import { gaps } from '../steps';
 import { call, useApp } from '../store';
 import type { RunOptions, Schedule, Script, When } from '../types';
 import { Button, Dialog, Field, IconButton, NumberInput, Toggle } from '../ui';
+import { DAYS, staysOn, turned } from '../when';
 
 interface Preview { columns: string[]; count: number }
 
@@ -37,22 +38,6 @@ export function Launch({ script, onClose }: { script: Script; onClose: () => voi
   );
 }
 
-const DAYS = [t('Dom'), t('Seg'), t('Ter'), t('Qua'), t('Qui'), t('Sex'), t('Sáb')];
-const pad = (n: number) => String(n).padStart(2, '0');
-const inOneHour = () => { const d = new Date(Date.now() + 3600e3); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`; };
-
-/** Em espanhol, uma hora é no singular: "a la 1:00". */
-const oneOClock = (text: string) => (lang() === 'es' ? text.replace(/\ba las (0?1:)/, 'a la $1') : text);
-
-export function describe(w: When): string {
-  switch (w.type) {
-    case 'once': return oneOClock(t('Uma vez, em {date}', { date: new Date(w.at).toLocaleString(locale(), { day: 'numeric', month: 'long', hour: hourStyle(), minute: '2-digit' }) }));
-    case 'daily': return oneOClock(!w.days.length || w.days.length === 7 ? t('Todo dia às {time}', { time: clock(w.time) }) : t('{days} às {time}', { days: list(week().filter((d) => w.days.includes(d)).map((d) => DAYS[d])), time: clock(w.time) }));
-    case 'monthly': return oneOClock(t('Todo dia {day} do mês às {time}', { day: lang() === 'fr' && w.day === 1 ? '1er' : w.day, time: clock(w.time) }));
-    case 'every': return w.minutes === 1 ? t('A cada minuto') : w.minutes % 60 ? plural(w.minutes, 'A cada {n} minuto', 'A cada {n} minutos') : w.minutes === 60 ? t('A cada hora') : plural(w.minutes / 60, 'A cada {n} hora', 'A cada {n} horas');
-  }
-}
-
 export function ScheduleEditor({ schedule, script, onClose }: { schedule?: Schedule; script?: Script; onClose: () => void }) {
   const { data, attempt } = useApp();
   const [scriptId, setScriptId] = useState(schedule?.scriptId ?? script?.id ?? data.scripts[0]?.id ?? '');
@@ -60,16 +45,10 @@ export function ScheduleEditor({ schedule, script, onClose }: { schedule?: Sched
   const [catchUp, setCatchUp] = useState(schedule?.catchUp ?? false);
   const defaults = useDefaults(script);
   const [options, setOptions] = useState(schedule?.options ?? defaults);
-  const change = (type: When['type']) => {
-    const time = 'time' in when ? when.time : '09:00';
-    setWhen(type === 'once' ? { type, at: inOneHour() } : type === 'daily' ? { type, time, days: [] } : type === 'monthly' ? { type, day: 1, time } : { type, minutes: 60 });
-  };
   const known = options.profileIds.filter((id) => data.profiles.some((p) => p.id === id && !p.deletedAt)).length;
   const [busy, setBusy] = useState(false);
   const holes = gaps(data.scripts.find((s) => s.id === scriptId)?.steps ?? [], data.scripts);
-  // Um agendamento de uma vez só se desliga depois de rodar; dar outra data a ele é pedir de novo.
-  const again = when.type === 'once' && JSON.stringify(when) !== JSON.stringify(schedule?.when);
-  const enabled = !schedule || schedule.enabled || again;
+  const enabled = staysOn(schedule, when);
   const submit = async () => {
     setBusy(true);
     const value = { ...(schedule ?? { id: '' }), scriptId, when, catchUp, options, enabled };
@@ -82,7 +61,7 @@ export function ScheduleEditor({ schedule, script, onClose }: { schedule?: Sched
       <Field label={t('Roteiro')}><select value={scriptId} onChange={(e) => setScriptId(e.target.value)}>{data.scripts.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
       {holes.length > 0 && <p className="alert">{holes.length > 1 ? t('Este roteiro está incompleto e vai falhar: {gap} (e mais {more}).', { gap: holes[0], more: holes.length - 1 }) : t('Este roteiro está incompleto e vai falhar: {gap}.', { gap: holes[0] })}</p>}
       <div className="cols">
-        <Field label={t('Quando')}><select value={when.type} onChange={(e) => change(e.target.value as When['type'])}><option value="daily">{t('Todo dia ou dias da semana')}</option><option value="monthly">{t('Todo mês')}</option><option value="every">{t('De tempos em tempos')}</option><option value="once">{t('Uma vez')}</option></select></Field>
+        <Field label={t('Quando')}><select value={when.type} onChange={(e) => setWhen(turned(when, e.target.value as When['type']))}><option value="daily">{t('Todo dia ou dias da semana')}</option><option value="monthly">{t('Todo mês')}</option><option value="every">{t('De tempos em tempos')}</option><option value="once">{t('Uma vez')}</option></select></Field>
         {when.type === 'once' && <Field label={t('Data e hora')}><input type="datetime-local" value={when.at} onChange={(e) => setWhen({ ...when, at: e.target.value })} /></Field>}
         {when.type === 'every' && <Field label={t('Intervalo em minutos')}><NumberInput whole min={1} max={43200} value={when.minutes} onChange={(minutes) => setWhen({ ...when, minutes })} /></Field>}
         {(when.type === 'daily' || when.type === 'monthly') && (

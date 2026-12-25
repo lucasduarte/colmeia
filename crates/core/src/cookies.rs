@@ -183,4 +183,19 @@ mod tests {
         assert_eq!(parse("a=1", "http://127.0.0.1:80/x").unwrap()[0]["domain"], "127.0.0.1");
         assert!(parse("texto qualquer", "x.com").is_err());
     }
+
+    /// Sem o ponto, ele entrava preso ao endereço exato, e o login não valia em "www".
+    #[test]
+    fn netscape_sem_o_ponto_vale_nos_subdominios() {
+        let read = |site: &str, wide: &str| {
+            let c = parse(&format!("{site}\t{wide}\t/\tTRUE\t2000000000\tsid\tabc"), "").unwrap().remove(0);
+            (c["domain"].as_str().unwrap().to_string(), clean(&c).unwrap())
+        };
+        let (domain, c) = read("x.com", "TRUE");
+        assert_eq!((domain.as_str(), &c["domain"], c.get("url")), (".x.com", &json!(".x.com"), None));
+        for (site, wide) in [("x.com", "FALSE"), ("127.0.0.1", "TRUE"), ("localhost", "TRUE")] {
+            let (domain, c) = read(site, wide);
+            assert_eq!((domain.as_str(), &c["url"], c.get("domain")), (site, &json!(format!("https://{site}/")), None), "{site} {wide}");
+        }
+    }
 }

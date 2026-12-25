@@ -7,11 +7,13 @@ import { EcoDialog, EcoTag } from '../Eco';
 import { HideButton } from '../Hide';
 import { KitBar, KitDialog } from '../Kits';
 import { gap, hourStyle, lang, list, locale, plural, split, t } from '../lang';
+import { engineFor } from '../engine';
+import { isDue, marked, NO_FILTER, visible } from '../profiles';
 import { rich } from '../rich';
 import { LocalTag } from '../Local';
 import { call, useApp } from '../store';
 import type { Group, Profile, Proxy, Status } from '../types';
-import { ago, Button, Confirm, Dialog, Empty, engineFor, engineName, Field, IconButton, Keep, NumberInput, plain, Unread } from '../ui';
+import { ago, Button, Confirm, Dialog, Empty, engineName, Field, IconButton, Keep, NumberInput, Unread } from '../ui';
 import { saveBackup } from './Backup';
 import { ProfileEditor } from './ProfileEditor';
 
@@ -20,8 +22,6 @@ export const proxyLabel = (p?: Proxy) => {
   if (!p.lastCheck) return p.name;
   return p.lastCheck.ok ? `${p.lastCheck.countryCode} · ${p.lastCheck.ip}` : t('{name} · falhou', { name: p.name });
 };
-
-const NO_FILTER = { query: '', group: '', status: '', tag: '', favorite: false };
 
 type Dialogs = 'new' | 'color' | 'eco' | 'groups' | 'statuses' | 'tags' | 'proxies' | 'trash' | 'purge' | 'import' | 'kit' | 'identity';
 
@@ -40,19 +40,12 @@ export function Profiles({ start }: { start?: string }) {
   const active = useMemo(() => data.profiles.filter((p) => !p.deletedAt), [data.profiles]);
   const tags = useMemo(() => [...new Set(active.flatMap((p) => p.tags))].sort((a, b) => a.localeCompare(b, locale())), [active]);
   const deleted = data.profiles.length - active.length;
-  const shown = useMemo(() => {
-    const q = plain(filter.query.trim());
-    const same = (wanted: string, has: string | null) => !wanted || (wanted === '-' ? !has : has === wanted);
-    return data.profiles.filter((p) => !!p.deletedAt === trash
-      && same(filter.group, p.groupId) && same(filter.status, p.statusId)
-      && (!filter.tag || p.tags.includes(filter.tag)) && (!filter.favorite || p.favorite)
-      && (!q || plain(`${p.name} ${p.notes} ${p.tags.join(' ')} ${p.account.username}`).includes(q)));
-  }, [data.profiles, filter, trash]);
+  const shown = useMemo(() => visible(data.profiles, filter, trash), [data.profiles, filter, trash]);
 
   const running = new Map(sessions.running.map((r) => [r.profileId, r]));
   const opening = new Set(sessions.opening);
   const closing = new Set(sessions.closing);
-  const ids = shown.filter((p) => picked.has(p.id)).map((p) => p.id);
+  const ids = marked(shown, picked);
   const some = ids.length > 0;
   const allPicked = some && ids.length === shown.length;
   const firstNames = list(shown.filter((p) => picked.has(p.id)).slice(0, 5).map((p) => p.name));
@@ -199,7 +192,7 @@ export function Profiles({ start }: { start?: string }) {
                           <LocalTag p={p} />
                           {session && <Unread pages={session.pages} />}
                           <EcoTag p={p} tabs={session?.pages} />
-                          {p.reminder && <button type="button" className={p.reminder.notified || new Date(p.reminder.againAt ?? p.reminder.at) <= new Date() ? 'bell due' : 'bell'} aria-label={t('Lembrete de {name}', { name: p.name })} title={`${when(p.reminder.againAt ?? p.reminder.at)} ${p.reminder.text}`} onClick={() => setReminding(p.id)}><Bell size={13} /></button>}
+                          {p.reminder && <button type="button" className={isDue(p.reminder) ? 'bell due' : 'bell'} aria-label={t('Lembrete de {name}', { name: p.name })} title={`${when(p.reminder.againAt ?? p.reminder.at)} ${p.reminder.text}`} onClick={() => setReminding(p.id)}><Bell size={13} /></button>}
                           {p.tags.map((tag) => <button key={tag} type="button" className="chip" title={t('Filtrar por esta etiqueta')} onClick={() => narrow({ tag })}>{tag}</button>)}
                         </span>
                         {p.notes && <small title={p.notes}>{p.notes.split('\n')[0]}</small>}
