@@ -157,13 +157,12 @@ fn save_proxy(app: Core, proxy: Proxy) -> Res<()> {
     app.save_proxy(proxy).map_err(text)
 }
 #[tauri::command]
-fn delete_proxy(app: Core, id: String) -> Res<()> {
-    app.delete_proxy(&id).map_err(text)
+fn delete_proxies(app: Core, ids: Vec<String>) -> Res<()> {
+    app.delete_proxies(&ids).map_err(text)
 }
 #[tauri::command]
-async fn check_proxy(app: Core<'_>, id: String) -> Res<Proxy> {
-    let p = app.store.proxy(&id).map_err(text)?;
-    app.check_proxy(p).await.map_err(text)
+async fn check_proxy(app: Core<'_>, id: String) -> Res<()> {
+    app.check_queued(&id).await.map_err(text)
 }
 #[tauri::command]
 async fn change_ip(app: Core<'_>, id: String) -> Res<Proxy> {
@@ -557,7 +556,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         language, load, sessions, create_profiles, recolor, avatars, new_avatar, save_profile, renewed_fingerprint, renew_identities, patch_profiles, assign_proxies, reorder, trash, purge, export_cookies,
         import_cookies, save_group, delete_group, save_status, delete_status, finish_reminder, set_password, totp, preview_import, import_profiles,
         save_import_model, pause_sync, sync_member, match_tabs, close_other_tabs, type_in, start_recording, recording, remove_recorded,
-        stop_recording, open_link, dismiss_link, usage, blocklist_info, update_blocklist, look_for_profiles, browser_status, set_browser, import_proxies, import_wireguard, save_proxy, delete_proxy, check_proxy, change_ip, open_profiles,
+        stop_recording, open_link, dismiss_link, usage, blocklist_info, update_blocklist, look_for_profiles, browser_status, set_browser, import_proxies, import_wireguard, save_proxy, delete_proxies, check_proxy, change_ip, open_profiles,
         close_profiles, close_everything, arrange, windows_action, photos, eco_tab, show_page, navigate, monitors, start_sync, stop_sync, add_extension, save_extension, extension_icon,
         delete_extension, add_engine, point_engine, delete_engine, downloadable_engines, download_engine, firefox_offer, download_firefox, download_light, fetch_engine, move_profiles, show_games, uncover_game, save_kit, delete_kit, mute_profiles, mute_tab, solo_tab, hide_all, hide_profiles, assistants, open_assistant, assistant_site, save_script, delete_script,
         run_script, read_sheet, save_schedule, delete_schedule, cancel_run, runs, backup, restore, save_settings, open_folder

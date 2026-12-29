@@ -18,6 +18,9 @@ export function visible(profiles: Profile[], filter: typeof NO_FILTER, trash: bo
 /** Os que uma ação em massa alcança: os marcados que o filtro está mostrando. */
 export const marked = (shown: Pick<Profile, 'id'>[], picked: Set<string>) => shown.filter((p) => picked.has(p.id)).map((p) => p.id);
 
+/** Os primeiros nomes e quantos faltam, sem o ponto do fim. */
+export const few = (items: readonly string[], most = 5) => (items.length > most ? t('{names} e mais {n}', { names: list(items.slice(0, most)), n: items.length - most }) : list(items));
+
 /** O sino não espera a notificação: com o app fechado na hora, ela ainda não saiu. */
 export const isDue = (r: Reminder, now = new Date()) => r.notified || new Date(r.againAt ?? r.at) <= now;
 

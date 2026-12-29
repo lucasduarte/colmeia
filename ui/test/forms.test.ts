@@ -4,7 +4,8 @@ import { engineFor } from '../src/engine.ts';
 import { hasExtension } from '../src/extension.ts';
 import { LANGS, setLang, type Lang } from '../src/lang.ts';
 import { kept, nudge, read as readNumber, readDegrees, shown, typed, type Limits } from '../src/number.ts';
-import { backupText, firstToRecord, isDue, marked, NO_FILTER, recordable, unfinished, visible } from '../src/profiles.ts';
+import { backupText, few, firstToRecord, isDue, marked, NO_FILTER, recordable, unfinished, visible } from '../src/profiles.ts';
+import { removable } from '../src/proxies.ts';
 import type { Data, Extension, Profile, Reminder, When } from '../src/types.ts';
 import { describe, staysOn, turned } from '../src/when.ts';
 import { zoneExists, zoneLost, zoneName } from '../src/zone.ts';
@@ -21,6 +22,15 @@ test('as ações em massa só alcançam os perfis marcados que o filtro está mo
   assert.deepEqual(reached({ query: ' joao ' }), ['1'], 'a busca não liga para acento nem maiúscula');
   assert.deepEqual([reached({ query: 'JOA' }), reached({ query: 'loja' }), reached({ tag: 'Loja' }), reached({ group: 'g' }), reached({ group: '-' }), reached({ favorite: true })], [['1', '4'], ['2'], ['2'], ['1'], ['2', '4'], []]);
   assert.deepEqual(reached({}, true), ['3']);
+});
+
+// A coluna "Usado por" não conta os da lixeira: sem dizer isso, um proxy que ela mostra livre parecia ficar sem motivo.
+test('dos proxies marcados, só os que nenhum perfil usa são apagados', () => {
+  const proxies = ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id })), use = (id: string, proxyId: string | null, deletedAt: string | null = null) => profile(id, { proxyId, deletedAt });
+  const split = (profiles: Profile[]) => { const { free, used } = removable(proxies, profiles); return [free.map((p) => p.id), used.map((x) => [x.proxy.id, ...x.users])]; };
+  assert.deepEqual(split([use('Ana', 'b'), use('Bia', 'c', '2026-01-01'), use('Caio', 'b'), use('Davi', null), use('Eva', 'outro')]), [['a', 'd'], [['b', 'Ana', 'Caio'], ['c', 'Bia (na lixeira)']]]);
+  assert.deepEqual([split([]), split(proxies.map((p) => use(p.name, p.id)))[0]], [[['a', 'b', 'c', 'd'], []], []]);
+  assert.deepEqual([5, 6, 8].map((n) => few(Array.from({ length: n }, (_, i) => `${i}`))), ['0, 1, 2, 3, 4', '0, 1, 2, 3, 4 e mais 1', '0, 1, 2, 3, 4 e mais 3']);
 });
 
 // "-23,5" virava -235 ou zero, e o perfil dizia estar em outro lugar do mundo.

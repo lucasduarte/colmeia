@@ -797,7 +797,7 @@
  "Mover para a lixeira": "In den Papierkorb",
  "Movido para a lixeira": "In den Papierkorb verschoben",
  "Movidos para a lixeira": "In den Papierkorb verschoben",
- "{names} e mais {n}.": "{names} und {n} weitere.",
+ "{names} e mais {n}": "{names} und {n} weitere",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "Die Daten bleiben erhalten und lassen sich aus dem Papierkorb wiederherstellen.",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "one": "{n} Profil endgültig löschen?",
@@ -940,6 +940,21 @@
  "Apagar proxy": "Proxy löschen",
  "Proxy apagado": "Proxy gelöscht",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "Ein Proxy, den ein Profil nutzt, auch eines im Papierkorb, kann nicht gelöscht werden.",
+ "Ações nos proxies selecionados": "Aktionen für die ausgewählten Proxys",
+ "{name} está em uso": "{name} wird verwendet",
+ "Todos estão em uso": "Alle werden verwendet",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "one": "{n} Proxy löschen?",
+  "other": "{n} Proxys löschen?"
+ },
+ "Apagar proxies": "Proxys löschen",
+ "Proxies apagados": "Proxys gelöscht",
+ "Não dá para desfazer.": "Das lässt sich nicht rückgängig machen.",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "one": "{n} bleibt in der Liste, weil er verwendet wird:",
+  "other": "{n} bleiben in der Liste, weil sie verwendet werden:"
+ },
+ "{name} (na lixeira)": "{name} (im Papierkorb)",
  "Vale na hora, também para os perfis abertos": "Gilt sofort, auch für offene Profile",
  "Endereços que nunca usam proxy": "Adressen, die nie einen Proxy nutzen",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "Diese Adressen öffnen sich über Ihre normale Verbindung, auch in Profilen mit Proxy, und verbrauchen kein Proxy-Datenvolumen. Jeder Eintrag gilt auch für die Subdomains. <b>Diese Websites sehen Ihre echte IP.</b>",

@@ -165,6 +165,8 @@ tr[aria-selected=true] .actions { background: linear-gradient(var(--pick), var(-
 .list { list-style: none; display: flex; flex-direction: column; }
 .list li { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--line); min-width: 0; }
 .list li:last-child { border-bottom: 0; }
+.kept li > * { min-width: 0; overflow-wrap: anywhere; }
+.kept span { margin-left: auto; text-align: right; }
 .list label:not(.toggle) { flex: 1; display: flex; align-items: center; gap: 9px; }
 .list.big, .list.windows { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .list.big li { padding: 11px 14px; }

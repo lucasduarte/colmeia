@@ -203,8 +203,17 @@ impl Store {
     }
 
     fn delete(&self, kind: &str, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute("DELETE FROM docs WHERE kind=?1 AND id=?2", [kind, id])?;
-        Ok(())
+        self.delete_all(kind, &[id])
+    }
+
+    fn delete_all(&self, kind: &str, ids: &[impl AsRef<str>]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        // Pode acontecer dentro de `all_or_nothing`.
+        let tx = conn.savepoint()?;
+        for id in ids {
+            tx.execute("DELETE FROM docs WHERE kind=?1 AND id=?2", [kind, id.as_ref()])?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Nada foi criado aqui ainda: o app acabou de ser instalado.
@@ -416,10 +425,13 @@ impl Store {
         Ok(all)
     }
     pub fn proxy(&self, id: &str) -> Result<Proxy> {
-        let mut p: Proxy = self.get("proxy", id)?.context(t!("o proxy deste perfil não existe mais"))?;
+        self.find_proxy(id)?.context(t!("o proxy deste perfil não existe mais"))
+    }
+    pub fn find_proxy(&self, id: &str) -> Result<Option<Proxy>> {
+        let Some(mut p) = self.get::<Proxy>("proxy", id)? else { return Ok(None) };
         p.password = secret::unprotect_str(&p.password)?;
         p.change_url = secret::unprotect_str(&p.change_url)?;
-        Ok(p)
+        Ok(Some(p))
     }
     pub fn save_proxy(&self, p: &Proxy) -> Result<()> {
         self.save_proxies(std::slice::from_ref(p))
@@ -442,17 +454,17 @@ impl Store {
         self.save_proxy(&p)?;
         Ok(r)
     }
-    /// Recusa apagar um proxy em uso: o perfil passaria a navegar com o IP real sem aviso.
-    pub fn delete_proxy(&self, id: &str) -> Result<()> {
+    /// Todos, ou nenhum. Recusa apagar um proxy em uso: o perfil passaria a navegar com o IP real sem aviso.
+    pub fn delete_proxies(&self, ids: &[impl AsRef<str>]) -> Result<()> {
         let _one = self.edit.lock().unwrap();
         let users: Vec<String> = self
             .all_profiles()?
             .into_iter()
-            .filter(|p| p.proxy_id.as_deref() == Some(id))
+            .filter(|p| p.proxy_id.as_deref().is_some_and(|used| ids.iter().any(|id| id.as_ref() == used)))
             .map(|p| p.name)
             .collect();
         ensure!(users.is_empty(), "proxy em uso por: {}", lang::list(users));
-        self.delete("proxy", id)
+        self.delete_all("proxy", ids)
     }
 
     // Extensões, roteiros, motores e configurações ---------------------------
@@ -681,13 +693,32 @@ mod tests {
             store.save_profile(&Profile { id: id.into(), name: id.into(), proxy_id: Some("px".into()), deleted_at, ..Default::default() }).unwrap();
         }
         let free = |id: &str| store.edit_profile(id, |p| { p.proxy_id = None; Ok(()) }).unwrap();
-        let refused = || store.delete_proxy("px").unwrap_err().to_string();
+        let refused = || store.delete_proxies(&["px"]).unwrap_err().to_string();
         assert!(refused().ends_with(": Ana, Bia"), "{}", refused());
         free("Ana");
         assert!(refused().ends_with(": Bia") && store.proxy("px").is_ok(), "{}", refused());
         free("Bia");
-        store.delete_proxy("px").unwrap();
+        store.delete_proxies(&["px"]).unwrap();
         assert!(store.proxies().unwrap().is_empty());
+    }
+
+    #[test]
+    fn varios_proxies_saem_juntos_ou_nenhum_sai() {
+        let temp = Temp::new();
+        let store = Store::open(&temp.0).unwrap();
+        store.save_proxies(&["a", "b", "c", "d"].map(|id| Proxy { id: id.into(), ..Default::default() })).unwrap();
+        for (id, proxy) in [("Ana", "b"), ("Bia", "c")] {
+            store.save_profile(&Profile { id: id.into(), name: id.into(), proxy_id: Some(proxy.into()), ..Default::default() }).unwrap();
+        }
+        let left = || store.proxies().unwrap().into_iter().map(|p| p.id).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<String>();
+        // Só quem usa um dos pedidos aparece na recusa.
+        let refused = store.delete_proxies(&["a", "b", "d"]).unwrap_err().to_string();
+        assert!(refused.ends_with(": Ana") && left() == "abcd", "{refused} {}", left());
+        // Um que já saiu por outro caminho, como a API, não atrapalha os outros.
+        store.delete_proxies(&["a", "saiu", "d"]).unwrap();
+        assert_eq!(left(), "bc");
+        store.delete_proxies(&[] as &[&str]).unwrap();
+        assert_eq!(left(), "bc");
     }
 
     #[test]

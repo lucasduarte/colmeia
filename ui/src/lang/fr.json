@@ -797,7 +797,7 @@
  "Mover para a lixeira": "Mettre à la corbeille",
  "Movido para a lixeira": "Mis à la corbeille",
  "Movidos para a lixeira": "Mis à la corbeille",
- "{names} e mais {n}.": "{names} et {n} de plus.",
+ "{names} e mais {n}": "{names} et {n} de plus",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "Les données sont conservées, et vous pouvez les restaurer depuis la corbeille.",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "one": "Supprimer définitivement {n} profil ?",
@@ -940,6 +940,21 @@
  "Apagar proxy": "Supprimer le proxy",
  "Proxy apagado": "Proxy supprimé",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "Un proxy utilisé par un profil, même dans la corbeille, ne peut pas être supprimé.",
+ "Ações nos proxies selecionados": "Actions sur les proxys sélectionnés",
+ "{name} está em uso": "{name} est utilisé",
+ "Todos estão em uso": "Ils sont tous utilisés",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "one": "Supprimer {n} proxy ?",
+  "other": "Supprimer {n} proxys ?"
+ },
+ "Apagar proxies": "Supprimer les proxys",
+ "Proxies apagados": "Proxys supprimés",
+ "Não dá para desfazer.": "Cette action est irréversible.",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "one": "{n} reste dans la liste, car il est utilisé :",
+  "other": "{n} restent dans la liste, car ils sont utilisés :"
+ },
+ "{name} (na lixeira)": "{name} (dans la corbeille)",
  "Vale na hora, também para os perfis abertos": "S’applique tout de suite, y compris aux profils ouverts",
  "Endereços que nunca usam proxy": "Adresses qui n’utilisent jamais de proxy",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "Elles s’ouvrent par votre connexion habituelle, même dans les profils avec proxy, sans consommer les données de celui-ci. Chaque site vaut aussi pour ses sous-domaines. <b>Ces sites voient votre IP réelle.</b>",

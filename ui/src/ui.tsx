@@ -72,6 +72,12 @@ export function Confirm({ title, children, action, onConfirm, onClose }: { title
   );
 }
 
+/** A caixa do cabeçalho de uma lista: marca todos os que ela mostra ou, com todos marcados, desmarca. */
+export function PickAll({ all, picked, onChange }: { all: string[]; picked: string[]; onChange: (ids: Set<string>) => void }) {
+  const every = picked.length > 0 && picked.length === all.length;
+  return <input type="checkbox" aria-label={t('Selecionar todos')} checked={every} ref={(e) => { if (e) e.indeterminate = picked.length > 0 && !every; }} onChange={() => onChange(new Set(every ? [] : all))} />;
+}
+
 /** Pergunta antes de fechar um diálogo com mudanças que ainda não foram salvas. `text` é a frase inteira, já traduzida. */
 export function useLeave(dirty: boolean, text: string, onClose: () => void): [close: () => void, asking: ReactNode] {
   const [leaving, setLeaving] = useState(false);

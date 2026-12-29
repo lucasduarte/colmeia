@@ -1125,6 +1125,12 @@ impl App {
         Ok(p)
     }
 
+    /// A vez de um proxy na fila de testes da tela. Quem saiu da lista enquanto esperava não tem o que testar.
+    pub async fn check_queued(&self, id: &str) -> Result<()> {
+        let Some(p) = self.store.find_proxy(id)? else { return Ok(()) };
+        self.check_proxy(p).await.map(drop)
+    }
+
     pub async fn check_proxy(&self, mut p: Proxy) -> Result<Proxy> {
         p.last_check = Some(proxy::check(&p).await);
         // Ele pode ter sido editado ou apagado durante o teste.
@@ -2189,8 +2195,12 @@ mod tests {
         app.check_proxy(old.clone()).await.unwrap();
         let now = app.store.proxy("px").unwrap();
         assert!(now.host == "127.0.0.2" && now.last_check.is_none());
-        app.delete_proxy("px").unwrap();
+        app.check_queued("px").await.unwrap();
+        assert!(app.store.proxy("px").unwrap().last_check.is_some_and(|c| !c.ok));
+        app.delete_proxies(&["px"]).unwrap();
         app.check_proxy(old).await.unwrap();
+        // Nem vira erro na tela o que saiu com a fila de testes no meio.
+        app.check_queued("px").await.unwrap();
         assert!(app.store.proxies().unwrap().is_empty());
     }
 

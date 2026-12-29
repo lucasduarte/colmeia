@@ -797,7 +797,7 @@
  "Mover para a lixeira": "Mover a la papelera",
  "Movido para a lixeira": "Movido a la papelera",
  "Movidos para a lixeira": "Movidos a la papelera",
- "{names} e mais {n}.": "{names} y {n} más.",
+ "{names} e mais {n}": "{names} y {n} más",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "Los datos se conservan, y puedes restaurarlos desde la papelera.",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "one": "¿Eliminar {n} perfil para siempre?",
@@ -940,6 +940,21 @@
  "Apagar proxy": "Eliminar proxy",
  "Proxy apagado": "Proxy eliminado",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "No se puede eliminar un proxy que use algún perfil, aunque ese perfil esté en la papelera.",
+ "Ações nos proxies selecionados": "Acciones en los proxies seleccionados",
+ "{name} está em uso": "{name} está en uso",
+ "Todos estão em uso": "Todos están en uso",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "one": "¿Eliminar {n} proxy?",
+  "other": "¿Eliminar {n} proxies?"
+ },
+ "Apagar proxies": "Eliminar proxies",
+ "Proxies apagados": "Proxies eliminados",
+ "Não dá para desfazer.": "No se puede deshacer.",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "one": "{n} se queda en la lista porque está en uso:",
+  "other": "{n} se quedan en la lista porque están en uso:"
+ },
+ "{name} (na lixeira)": "{name} (en la papelera)",
  "Vale na hora, também para os perfis abertos": "Se aplica al instante, también en los perfiles abiertos",
  "Endereços que nunca usam proxy": "Direcciones que nunca usan proxy",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "Se abren por tu conexión normal, incluso en los perfiles con proxy, y no gastan los datos de este. Cada sitio incluye también sus subdominios. <b>Esos sitios ven tu IP real.</b>",

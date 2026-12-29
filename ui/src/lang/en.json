@@ -797,7 +797,7 @@
  "Mover para a lixeira": "Move to trash",
  "Movido para a lixeira": "Moved to the trash",
  "Movidos para a lixeira": "Moved to the trash",
- "{names} e mais {n}.": "{names} and {n} more.",
+ "{names} e mais {n}": "{names} and {n} more",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "The data is kept, and you can restore it from the trash.",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "one": "Permanently delete {n} profile?",
@@ -940,6 +940,21 @@
  "Apagar proxy": "Delete proxy",
  "Proxy apagado": "Proxy deleted",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "A proxy in use by a profile, even one in the trash, can’t be deleted.",
+ "Ações nos proxies selecionados": "Actions for the selected proxies",
+ "{name} está em uso": "{name} is in use",
+ "Todos estão em uso": "They’re all in use",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "one": "Delete {n} proxy?",
+  "other": "Delete {n} proxies?"
+ },
+ "Apagar proxies": "Delete proxies",
+ "Proxies apagados": "Proxies deleted",
+ "Não dá para desfazer.": "This can’t be undone.",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "one": "{n} stays in the list because it’s in use:",
+  "other": "{n} stay in the list because they’re in use:"
+ },
+ "{name} (na lixeira)": "{name} (in the trash)",
  "Vale na hora, também para os perfis abertos": "Takes effect right away, in open profiles too",
  "Endereços que nunca usam proxy": "Addresses that never use a proxy",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "They open through your normal connection, even in profiles with a proxy, and don’t use any proxy data. Each site also covers its subdomains. <b>These sites see your real IP.</b>",

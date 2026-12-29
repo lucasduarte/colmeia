@@ -139,7 +139,7 @@ test('os tipos da tela têm os mesmos campos que o núcleo manda', () => {
 });
 
 /** Apagam sem volta. Um comando novo que comece como eles entra aqui, e a tela pergunta antes de chamá-lo. */
-const DESTROYS = ['delete_engine', 'delete_extension', 'delete_group', 'delete_kit', 'delete_proxy', 'delete_schedule', 'delete_script', 'delete_status', 'purge'];
+const DESTROYS = ['delete_engine', 'delete_extension', 'delete_group', 'delete_kit', 'delete_proxies', 'delete_schedule', 'delete_script', 'delete_status', 'purge'];
 /** Tira um passo da gravação em curso, que a pessoa está vendo e pode refazer. */
 const HARMLESS = ['remove_recorded'];
 /** Sem ninguém no grupo ou no status, só o nome se perde. */

@@ -106,7 +106,7 @@ fn rest() -> Router<Arc<App>> {
         .route("/statuses", get(|State(app): Shared| async move { answer(app.store.statuses()) }).post(|State(app): Shared, Json(s): Json<Status>| async move { answer(app.save_status(s)) }))
         .route("/statuses/{id}", delete(|State(app): Shared, Path(id): Path<String>| async move { erase(&app, |a| a.delete_status(&id)) }))
         .route("/proxies", get(proxies).post(add_proxies))
-        .route("/proxies/{id}", delete(|State(app): Shared, Path(id): Path<String>| async move { erase(&app, |a| a.delete_proxy(&id)) }))
+        .route("/proxies/{id}", delete(|State(app): Shared, Path(id): Path<String>| async move { erase(&app, |a| a.delete_proxies(&[id])) }))
         .route("/proxies/{id}/check", post(check_proxy))
         .route("/proxies/{id}/change-ip", post(|State(app): Shared, Path(id): Path<String>| async move { answer(app.change_ip(&id).await.map(|p| p.last_check)) }))
         .route("/running", get(|State(app): Shared| async move { Json(json!(app.running())) }))

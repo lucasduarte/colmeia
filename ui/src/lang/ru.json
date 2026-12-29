@@ -865,7 +865,7 @@
  "Mover para a lixeira": "Переместить в корзину",
  "Movido para a lixeira": "Перемещён в корзину",
  "Movidos para a lixeira": "Перемещены в корзину",
- "{names} e mais {n}.": "{names} и ещё {n}.",
+ "{names} e mais {n}": "{names} и ещё {n}",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "Данные сохранятся, и всё можно будет восстановить из корзины.",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "one": "Удалить {n} профиль навсегда?",
@@ -1032,6 +1032,25 @@
  "Apagar proxy": "Удалить прокси",
  "Proxy apagado": "Прокси удалён",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "Нельзя удалить прокси, который используется хотя бы в одном профиле, даже если профиль в корзине.",
+ "Ações nos proxies selecionados": "Действия с выбранными прокси",
+ "{name} está em uso": "{name} используется",
+ "Todos estão em uso": "Все они используются",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "one": "Удалить {n} прокси?",
+  "few": "Удалить {n} прокси?",
+  "many": "Удалить {n} прокси?",
+  "other": "Удалить {n} прокси?"
+ },
+ "Apagar proxies": "Удалить прокси",
+ "Proxies apagados": "Прокси удалены",
+ "Não dá para desfazer.": "Это действие нельзя отменить.",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "one": "{n} прокси останется в списке, потому что используется:",
+  "few": "{n} прокси останутся в списке, потому что используются:",
+  "many": "{n} прокси останутся в списке, потому что используются:",
+  "other": "{n} прокси останутся в списке, потому что используются:"
+ },
+ "{name} (na lixeira)": "{name} (в корзине)",
  "Vale na hora, também para os perfis abertos": "Действует сразу, в том числе для открытых профилей",
  "Endereços que nunca usam proxy": "Адреса, которые всегда идут без прокси",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "Они открываются через ваше обычное подключение, даже в профилях с прокси, и не расходуют его трафик. Правило для сайта действует и на его поддомены. <b>Эти сайты видят ваш реальный IP.</b>",

@@ -24,6 +24,8 @@ export const lang = () => current;
 export const locale = () => LANGS[current][1];
 /** Nomes separados como a língua separa. */
 export const list = (items: readonly string[]) => items.join(current === 'zh' ? '、' : ', ');
+/** O ponto de uma frase montada aqui, fora dos dicionários. */
+export const stop = () => (current === 'zh' ? '。' : '.');
 /** Entre duas frases inteiras: em chinês, o ponto já ocupa o espaço. */
 export const gap = () => (current === 'zh' ? '' : ' ');
 export const sentences = (...all: (string | false | null | undefined)[]) => all.filter(Boolean).join(gap());

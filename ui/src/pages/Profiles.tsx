@@ -6,14 +6,14 @@ import { ColorField } from '../ColorField';
 import { EcoDialog, EcoTag } from '../Eco';
 import { HideButton } from '../Hide';
 import { KitBar, KitDialog } from '../Kits';
-import { gap, hourStyle, lang, list, locale, plural, split, t } from '../lang';
+import { gap, hourStyle, lang, list, locale, plural, split, stop, t } from '../lang';
 import { engineFor } from '../engine';
-import { isDue, marked, NO_FILTER, visible } from '../profiles';
+import { few, isDue, marked, NO_FILTER, visible } from '../profiles';
 import { rich } from '../rich';
 import { LocalTag } from '../Local';
 import { call, useApp } from '../store';
 import type { Group, Profile, Proxy, Status } from '../types';
-import { ago, Button, Confirm, Dialog, Empty, engineName, Field, IconButton, Keep, NumberInput, Unread } from '../ui';
+import { ago, Button, Confirm, Dialog, Empty, engineName, Field, IconButton, Keep, NumberInput, PickAll, Unread } from '../ui';
 import { saveBackup } from './Backup';
 import { ProfileEditor } from './ProfileEditor';
 
@@ -47,8 +47,6 @@ export function Profiles({ start }: { start?: string }) {
   const closing = new Set(sessions.closing);
   const ids = marked(shown, picked);
   const some = ids.length > 0;
-  const allPicked = some && ids.length === shown.length;
-  const firstNames = list(shown.filter((p) => picked.has(p.id)).slice(0, 5).map((p) => p.name));
 
   const open = (list: string[], grid = false) => openProfiles(list, grid ? { arrange: { mode: 'grid', monitors: [], columns: 0, gap: data.settings.windowGap } } : {});
   const openQuiet = (options: { headless?: boolean; light?: boolean }) => {
@@ -167,7 +165,7 @@ export function Profiles({ start }: { start?: string }) {
         <div className="table-wrap">
           <table>
             <thead><tr>
-              <th className="tight"><input type="checkbox" aria-label={t('Selecionar todos')} checked={allPicked} ref={(e) => { if (e) e.indeterminate = some && !allPicked; }} onChange={() => setPicked(allPicked ? new Set() : new Set(shown.map((p) => p.id)))} /></th>
+              <th className="tight"><PickAll all={shown.map((p) => p.id)} picked={ids} onChange={setPicked} /></th>
               <th>{t('Perfil')}</th><th>{t('Grupo')}</th><th>{t('Status')}</th><th>{t('Motor')}</th><th>{t('Saída')}</th><th className="last-use">{t('Último uso')}</th><th className="tight"><span className="sr">{t('Ações')}</span></th>
             </tr></thead>
             <tbody>
@@ -241,7 +239,7 @@ export function Profiles({ start }: { start?: string }) {
       </Confirm>}
       {dialog === 'trash' && <Confirm title={ids.length === 1 ? t('Mover {name} para a lixeira?', { name: data.profiles.find((p) => p.id === ids[0])!.name }) : plural(ids.length, 'Mover {n} perfil para a lixeira?', 'Mover {n} perfis para a lixeira?')} action={t('Mover para a lixeira')} onClose={() => setDialog(null)}
         onConfirm={async () => { if (await attempt(() => call('trash', { ids, deleted: true }), ids.length === 1 ? t('Movido para a lixeira') : t('Movidos para a lixeira'))) setPicked(new Set()); }}>
-        <p>{ids.length > 1 && `${ids.length > 5 ? t('{names} e mais {n}.', { names: firstNames, n: ids.length - 5 }) : `${firstNames}${lang() === 'zh' ? '。' : '.'}`}${gap()}`}{t('Os dados continuam guardados, e dá para restaurar pela lixeira.')}</p>
+        <p>{ids.length > 1 && `${few(shown.filter((p) => picked.has(p.id)).map((p) => p.name))}${stop()}${gap()}`}{t('Os dados continuam guardados, e dá para restaurar pela lixeira.')}</p>
       </Confirm>}
       {dialog === 'purge' && <Confirm title={plural(ids.length, 'Apagar {n} perfil de vez?', 'Apagar {n} perfis de vez?')} action={t('Apagar de vez')} onClose={() => setDialog(null)} onConfirm={() => attempt(() => call('purge', { ids }), t('Perfis apagados'))}>
         <p>{t('Cookies, logins, dados e a pasta de downloads desses perfis serão apagados do disco. Não dá para desfazer.')}</p>

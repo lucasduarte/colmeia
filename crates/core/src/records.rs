@@ -144,8 +144,8 @@ impl App {
         Ok(())
     }
 
-    pub fn delete_proxy(&self, id: &str) -> Result<()> {
-        self.store.delete_proxy(id)?;
+    pub fn delete_proxies(&self, ids: &[impl AsRef<str>]) -> Result<()> {
+        self.store.delete_proxies(ids)?;
         self.emit("proxies", json!({}));
         Ok(())
     }

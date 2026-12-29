@@ -1,11 +1,13 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { FolderOpen, Pencil, Plus, RefreshCw, Trash2, Wifi, X } from 'lucide-react';
 import { useState } from 'react';
-import { list, plural, t } from '../lang';
+import { gap, list, plural, stop, t } from '../lang';
+import { few, marked } from '../profiles';
+import { removable } from '../proxies';
 import { rich } from '../rich';
 import { call, useApp } from '../store';
 import type { Proxy } from '../types';
-import { ago, Button, Confirm, country, Dialog, Empty, Field, IconButton, NumberInput } from '../ui';
+import { ago, Button, Confirm, country, Dialog, Empty, Field, IconButton, NumberInput, PickAll } from '../ui';
 
 const KINDS = { http: 'HTTP', socks5: 'SOCKS5', wireguard: 'WireGuard' };
 
@@ -13,10 +15,13 @@ export function Proxies() {
   const { data, sessions, attempt, notify } = useApp();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Proxy | null>(null);
-  const [removing, setRemoving] = useState<Proxy | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [removing, setRemoving] = useState<Proxy[] | null>(null);
   const [testing, setTesting] = useState<Set<string>>(new Set());
   const [changing, setChanging] = useState<Set<string>>(new Set());
   const [asking, setAsking] = useState<Proxy | null>(null);
+  const ids = marked(data.proxies, picked), inTest = marked(data.proxies, testing).length;
+  const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
 
   const openWith = (id: string) => data.profiles.filter((p) => p.proxyId === id && sessions.running.some((r) => r.profileId === p.id));
   const changeIp = async (p: Proxy) => {
@@ -41,17 +46,24 @@ export function Proxies() {
   return (
     <>
       <header className="page-head"><h1>{t('Proxies')}</h1><span className="grow" />
-        {data.proxies.length > 0 && <Button icon={<Wifi size={16} />} disabled={testing.size > 0} onClick={() => test(data.proxies)}>{testing.size ? t('Testando {n}', { n: testing.size }) : t('Testar todos')}</Button>}
+        {data.proxies.length > 0 && <Button icon={<Wifi size={16} />} disabled={inTest > 0} onClick={() => test(data.proxies)}>{inTest ? t('Testando {n}', { n: inTest }) : t('Testar todos')}</Button>}
         <Button kind="primary" icon={<Plus size={16} />} onClick={() => setAdding(true)}>{t('Adicionar proxies')}</Button>
       </header>
+      {ids.length > 0 && (
+        <div className="bulk" role="toolbar" aria-label={t('Ações nos proxies selecionados')}>
+          <b>{plural(ids.length, 'selecionado', 'selecionados')}</b>
+          <Button kind="ghost" icon={<Trash2 size={15} />} onClick={() => setRemoving(data.proxies.filter((p) => picked.has(p.id)))}>{t('Apagar')}</Button>
+        </div>
+      )}
       {data.proxies.length === 0 ? <Empty title={t('Nenhum proxy')}><p>{t('Cole uma lista do seu fornecedor. Fuso, idioma e localização dos perfis passam a acompanhar o país de cada proxy.')}</p><Button kind="primary" icon={<Plus size={16} />} onClick={() => setAdding(true)}>{t('Adicionar proxies')}</Button></Empty> : (
         <div className="table-wrap"><table>
-          <thead><tr><th>{t('Nome')}</th><th>{t('Tipo')}</th><th>{t('Saída')}</th><th>{t('Fuso')}</th><th>{t('Resposta')}</th><th>{t('Usado por')}</th><th className="tight"><span className="sr">{t('Ações')}</span></th></tr></thead>
+          <thead><tr><th className="tight"><PickAll all={data.proxies.map((p) => p.id)} picked={ids} onChange={setPicked} /></th><th>{t('Nome')}</th><th>{t('Tipo')}</th><th>{t('Saída')}</th><th>{t('Fuso')}</th><th>{t('Resposta')}</th><th>{t('Usado por')}</th><th className="tight"><span className="sr">{t('Ações')}</span></th></tr></thead>
           <tbody>{data.proxies.map((p) => {
             const c = p.lastCheck;
             const users = data.profiles.filter((x) => x.proxyId === p.id && !x.deletedAt);
             return (
-              <tr key={p.id}>
+              <tr key={p.id} aria-selected={picked.has(p.id)}>
+                <td className="tight"><input type="checkbox" aria-label={t('Selecionar {name}', { name: p.name })} checked={picked.has(p.id)} onChange={() => toggle(p.id)} /></td>
                 <td><b>{p.name}</b>{p.name !== `${p.host}:${p.port}` && <small className="block">{p.host}:{p.port}</small>}{p.username && <small className="any">{t('usuário {user}', { user: p.username })}</small>}</td>
                 <td>{KINDS[p.kind]}</td>
                 <td>{changing.has(p.id) ? <span className="dim">{t('trocando de IP…')}</span> : testing.has(p.id) ? <span className="dim">{t('testando…')}</span> : !c ? <span className="dim">{t('não testado')}</span> : c.ok ? <>{c.ip}<small className="block">{list([c.city, country(c.countryCode, c.country)].filter(Boolean))}</small></> : <span className="warn">{c.error}</span>}</td>
@@ -62,7 +74,7 @@ export function Proxies() {
                   {p.changeUrl && <IconButton label={t('Trocar o IP de {name}', { name: p.name })} disabled={changing.has(p.id)} onClick={() => (openWith(p.id).length ? setAsking(p) : changeIp(p))}><RefreshCw size={16} className={changing.has(p.id) ? 'spin' : ''} /></IconButton>}
                   <IconButton label={t('Testar {name}', { name: p.name })} disabled={testing.has(p.id) || changing.has(p.id)} onClick={() => test([p])}><Wifi size={16} /></IconButton>
                   <IconButton label={t('Editar {name}', { name: p.name })} onClick={() => setEditing(p)}><Pencil size={16} /></IconButton>
-                  <IconButton label={t('Apagar {name}', { name: p.name })} onClick={() => setRemoving(p)}><Trash2 size={16} /></IconButton>
+                  <IconButton label={t('Apagar {name}', { name: p.name })} onClick={() => setRemoving([p])}><Trash2 size={16} /></IconButton>
                 </td>
               </tr>
             );
@@ -73,8 +85,27 @@ export function Proxies() {
       {adding && <Import onClose={() => setAdding(false)} onAdded={test} />}
       {editing && <Edit proxy={editing} onClose={() => setEditing(null)} />}
       {asking && <Confirm title={t('Trocar o IP com perfis abertos?')} action={t('Trocar IP')} onClose={() => setAsking(null)} onConfirm={() => changeIp(asking)}><p>{t('{names}: o IP muda no meio do uso, e alguns sites pedem login de novo quando isso acontece.', { names: list(openWith(asking.id).map((p) => p.name)) })}</p></Confirm>}
-      {removing && <Confirm title={t('Apagar {name}?', { name: removing.name })} action={t('Apagar proxy')} onClose={() => setRemoving(null)} onConfirm={() => attempt(() => call('delete_proxy', { id: removing.id }), t('Proxy apagado'))}><p>{t('Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.')}</p></Confirm>}
+      {removing && <Remove proxies={removing} onClose={() => setRemoving(null)} onDone={() => setPicked((s) => new Set([...s].filter((id) => !removing.some((p) => p.id === id))))} />}
     </>
+  );
+}
+
+/** Apaga os que nenhum perfil usa. Os outros ficam, e a pergunta já diz quais e por causa de quem. */
+function Remove({ proxies, onClose, onDone }: { proxies: Proxy[]; onClose: () => void; onDone: () => void }) {
+  const { data, attempt } = useApp();
+  const { free, used } = removable(proxies, data.profiles);
+  const kept = used.length > 0 && <ul className="list people kept">{used.map(({ proxy, users }) => <li key={proxy.id}><b>{proxy.name}</b><span className="dim">{few(users)}</span></li>)}</ul>;
+  if (!free.length) return (
+    <Dialog title={used.length === 1 ? t('{name} está em uso', { name: used[0].proxy.name }) : t('Todos estão em uso')} onClose={onClose} footer={<Button onClick={onClose}>{t('Fechar')}</Button>}>
+      <p>{t('Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.')}</p>{kept}
+    </Dialog>
+  );
+  return (
+    <Confirm title={free.length === 1 ? t('Apagar {name}?', { name: free[0].name }) : plural(free.length, 'Apagar {n} proxy?', 'Apagar {n} proxies?')} action={free.length === 1 ? t('Apagar proxy') : t('Apagar proxies')} onClose={onClose}
+      onConfirm={async () => { if (await attempt(() => call('delete_proxies', { ids: free.map((p) => p.id) }), free.length === 1 ? t('Proxy apagado') : t('Proxies apagados'))) onDone(); }}>
+      <p>{free.length > 1 && `${few(free.map((p) => p.name))}${stop()}${gap()}`}{t('Não dá para desfazer.')}</p>
+      {kept && <><p>{plural(used.length, '{n} continua na lista, por estar em uso:', '{n} continuam na lista, por estarem em uso:')}</p>{kept}</>}
+    </Confirm>
   );
 }
 

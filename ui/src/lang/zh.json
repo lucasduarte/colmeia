@@ -763,7 +763,7 @@
  "Mover para a lixeira": "移到回收站",
  "Movido para a lixeira": "已移到回收站",
  "Movidos para a lixeira": "已移到回收站",
- "{names} e mais {n}.": "{names} 以及另外 {n} 个。",
+ "{names} e mais {n}": "{names} 以及另外 {n} 个",
  "Os dados continuam guardados, e dá para restaurar pela lixeira.": "数据仍会保留，可以从回收站恢复。",
  "Apagar {n} perfil de vez?|Apagar {n} perfis de vez?": {
   "other": "彻底删除 {n} 个配置文件？"
@@ -894,6 +894,19 @@
  "Apagar proxy": "删除代理",
  "Proxy apagado": "代理已删除",
  "Um proxy em uso por algum perfil, inclusive na lixeira, não pode ser apagado.": "有配置文件（包括回收站中的）正在使用的代理无法删除。",
+ "Ações nos proxies selecionados": "对所选代理的操作",
+ "{name} está em uso": "{name} 正在使用中",
+ "Todos estão em uso": "全部都在使用中",
+ "Apagar {n} proxy?|Apagar {n} proxies?": {
+  "other": "删除 {n} 个代理？"
+ },
+ "Apagar proxies": "删除代理",
+ "Proxies apagados": "代理已删除",
+ "Não dá para desfazer.": "此操作无法撤销。",
+ "{n} continua na lista, por estar em uso:|{n} continuam na lista, por estarem em uso:": {
+  "other": "{n} 个因正在使用而保留在列表中："
+ },
+ "{name} (na lixeira)": "{name}（在回收站中）",
  "Vale na hora, também para os perfis abertos": "立即生效，已打开的配置文件也包括在内",
  "Endereços que nunca usam proxy": "始终不走代理的地址",
  "Eles abrem pela sua conexão normal, mesmo nos perfis com proxy, e não gastam os dados dele. Cada site vale também para os subdomínios. <b>Esses sites veem o seu IP real.</b>": "这些地址通过你的普通网络连接打开，即使配置文件设有代理，也不消耗代理流量。每个网站的规则同样适用于其子域名。<b>这些网站会看到你的真实 IP。</b>",
