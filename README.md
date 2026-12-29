@@ -74,7 +74,7 @@ The shop, people, proxies, addresses and games in the video and in the pictures 
 | **Profiles** | Created one by one, in bulk or from a spreadsheet; groups, status, tags, favorites and filters; each one starts with a color no other has and a generated avatar, and you can change both; reminders; account with password and two-factor code; password per profile; disposable profiles; sets, which open several profiles with one click, each window in its place; trash; cookies in JSON, Netscape and `name=value` |
 | **Opening** | Brings back the last tabs; its own downloads folder; muted, without images or without a window; extra browser options; ad blocking |
 | **Proxies** | HTTP and SOCKS5 with a password, and WireGuard; paste a list, test it and share it among profiles; addresses that never use a proxy; IP change link; a warning when the country changes; data usage by profile, site and day |
-| **Fingerprint** | Time zone, language and location from the proxy or set by hand; WebRTC; CPU, memory, WebGL, canvas, audio and user agent; random fingerprint for one profile or many |
+| **Fingerprint** | Time zone, language and location from the proxy or set by hand; WebRTC; CPU, memory, WebGL, canvas, audio and user agent; random fingerprint for one profile or many, when you create them or later |
 | **Windows** | Grid, cascade and stack on one or more monitors; open an address in all of them; synchronize mouse, keyboard and tabs, with pause and delay; type a different text in each window; thumbnails by group, or every tab side by side inside the app; unread counters; keep tabs active while off screen; eco mode, which limits the frames per second by profile or by tab, by hand or automatically; hide one profile, some or all, from the screen and from the taskbar |
 | **Games** | The tabs you choose show up inside the app, without the browser's bars, with six ways to split the screen |
 | **Sound** | Mute a profile or a tab, or leave a single tab with sound |
@@ -121,7 +121,7 @@ npm run dev
 ## First steps
 
 1. **Create a profile.** In **Profiles**, click **New profile**, give it a name and pick the engine. The color, the avatar
-   and the fingerprint come ready.
+   and the fingerprint come ready. To choose the fingerprint yourself, use the **Location** and **Fingerprint** tabs.
 2. **Give it a proxy, if you use one.** In **Proxies**, paste your provider's list. The app tests each one and shows its
    country. Then choose the proxy in the profile, or select several profiles and use **More… > Proxies…**.
 3. **Open it** and log in as usual. The next time, the tabs and logins are still there.

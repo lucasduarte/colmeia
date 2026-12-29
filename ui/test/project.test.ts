@@ -166,15 +166,19 @@ test('o que apaga sem volta passa por uma confirmação', () => {
 
 // A resposta que chegava depois devolvia o perfil ao que era antes do clique, e o que se digitou no meio sumia.
 test('o que chega depois de esperar o núcleo não desfaz o que se digitou no perfil', () => {
-  const code = read('ui/src/pages/ProfileEditor.tsx'), wrong: string[] = [];
+  const wrong: string[] = [], pages = read('ui/src/pages/Profiles.tsx'), count = { sets: 0, whole: 0, waits: 0 };
   // `p` e `fp` são os do último desenho da tela: depois de uma espera, já podem ter mudado.
-  const old = (x: string) => /(?<![\w.])f?p\b/.test(x.replaceAll('...', ' ')), setters = (x: string) => [...x.matchAll(/(?<![\w.$])(set|setP|setFp|setAccount|setReminder)\(/g)].map((m) => ({ at: m.index, name: m[1], value: pieces(x, m.index + m[0].length)[0] }));
-  const all = setters(code);
-  for (const { name, value } of all) if (value.includes('await ') || (name === 'setP' && (!/^\(\w+\) =>/.test(value) || old(value)))) wrong.push(`${name}(${value})`);
-  const waits = [...code.matchAll(/async \([^()]*\) => /g)].map((m) => code.slice(m.index + m[0].length, stretch(code, m.index + m[0].length)));
-  for (const body of waits) for (const { at, name, value } of setters(body)) if (body.slice(0, at).includes('await ') && (!/^set(P|Fp)?$/.test(name) || old(value))) wrong.push(`depois de esperar, ${name}(${value})`);
+  const old = (x: string) => /(?<![\w.])f?p\b/.test(x.replaceAll('...', ' ')), setters = (x: string) => [...x.matchAll(/(?<![\w.$])(set|setP|setAll|setFp|setAccount|setReminder)\(/g)].map((m) => ({ at: m.index, name: m[1], value: pieces(x, m.index + m[0].length)[0] }));
+  // O editor, os campos que ele divide com o perfil novo e a janela do perfil novo.
+  for (const code of [read('ui/src/pages/ProfileEditor.tsx'), read('ui/src/FingerprintFields.tsx'), pages.slice(pages.indexOf('function NewProfiles('), pages.indexOf('function Recolor('))]) {
+    const all = setters(code);
+    for (const { name, value } of all) if (value.includes('await ') || (/^set(P|All)$/.test(name) && (!/^\(\w+\) =>/.test(value) || old(value)))) wrong.push(`${name}(${value})`);
+    const waits = [...code.matchAll(/async \([^()]*\) => /g)].map((m) => code.slice(m.index + m[0].length, stretch(code, m.index + m[0].length)));
+    for (const body of waits) for (const { at, name, value } of setters(body)) if (body.slice(0, at).includes('await ') && (!/^set(P|Fp)?$/.test(name) || old(value))) wrong.push(`depois de esperar, ${name}(${value})`);
+    count.sets += all.length; count.whole += all.filter((x) => /^set(P|All)$/.test(x.name)).length; count.waits += waits.length;
+  }
   assert.deepEqual(wrong, []);
-  assert.ok(all.length > 30 && all.filter((x) => x.name === 'setP').length >= 2 && waits.length > 5, `${all.length} e ${waits.length}`);
+  assert.ok(count.sets > 40 && count.whole >= 3 && count.waits > 7, JSON.stringify(count));
 });
 
 /** Estes trechos existem no texto, nesta ordem. */

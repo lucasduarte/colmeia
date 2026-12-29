@@ -210,6 +210,19 @@ pub enum Source {
     Custom,
 }
 
+/// De onde sai a identidade de um perfil novo. Fuso, idioma, localização e WebRTC vêm sempre do modelo.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NewIdentity {
+    /// Núcleos, memória e semente sorteados; a placa de vídeo continua a do modelo.
+    #[default]
+    Auto,
+    /// Tudo sorteado, também a placa de vídeo.
+    Random,
+    /// A do modelo, como a pessoa a viu. Em vários de uma vez, a semente é a única diferença entre eles.
+    Given,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WebRtc {

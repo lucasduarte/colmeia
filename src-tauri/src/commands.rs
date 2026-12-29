@@ -41,8 +41,8 @@ async fn sessions(app: Core<'_>) -> Res<Value> {
 }
 
 #[tauri::command]
-fn create_profiles(app: Core, template: Profile, count: usize) -> Res<Vec<Profile>> {
-    app.create_profiles(template, count).map_err(text)
+fn create_profiles(app: Core, template: Profile, count: usize, identity: Option<NewIdentity>) -> Res<Vec<Profile>> {
+    app.create_profiles_with(template, count, identity.unwrap_or_default()).map_err(text)
 }
 #[tauri::command]
 fn recolor(app: Core, ids: Vec<String>) -> Res<()> {

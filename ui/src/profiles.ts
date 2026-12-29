@@ -1,7 +1,7 @@
 // O que as telas decidem sobre os perfis. Sem React nem Tauri, para ui/test conferir as regras sem abrir a tela.
 import { list, plain, plural, sentences, t } from './lang.ts';
-import type { Fingerprint, Profile, Reminder, Running } from './types';
-import { zoneLost } from './zone.ts';
+import type { Fingerprint, NewIdentity, Profile, Reminder, Running } from './types';
+import { zoneLost, zoneName } from './zone.ts';
 
 export const NO_FILTER = { query: '', group: '', status: '', tag: '', favorite: false };
 
@@ -20,6 +20,22 @@ export const marked = (shown: Pick<Profile, 'id'>[], picked: Set<string>) => sho
 
 /** Os primeiros nomes e quantos faltam, sem o ponto do fim. */
 export const few = (items: readonly string[], most = 5) => (items.length > most ? t('{names} e mais {n}', { names: list(items.slice(0, most)), n: items.length - most }) : list(items));
+
+/** O de um perfil novo, antes de qualquer escolha. */
+export const FINGERPRINT: Fingerprint = {
+  seed: 0, userAgent: null, timezoneSource: 'proxy', timezone: null, languageSource: 'proxy', languages: [], geoSource: 'proxy', latitude: null, longitude: null, webrtc: 'proxy',
+  cpuCores: null, memoryGb: null, webglVendor: null, webglRenderer: null, canvasNoise: true, audioNoise: true,
+};
+/** O que vai para o núcleo ao criar. Sem "definir agora", o que ficou nos campos da identidade não vale: só o lugar foi escolhido. */
+export function toCreate(how: NewIdentity, fp: Fingerprint): Fingerprint {
+  const { timezoneSource, languageSource, languages, geoSource, latitude, longitude, webrtc } = fp;
+  // O Enter cria sem sair do campo, que é quando o fuso ganha as maiúsculas certas.
+  const place = { timezoneSource, timezone: fp.timezone && zoneName(fp.timezone), languageSource, languages, geoSource, latitude, longitude, webrtc };
+  return { ...(how === 'given' ? fp : FINGERPRINT), ...place };
+}
+
+/** Cada um dos perfis criados juntos se mostra diferente. Sem as variações, a assinatura não chega aos sites, e o Firefox não a usa. */
+export const ownSignature = (fp: Fingerprint, firefox: boolean) => !firefox && fp.canvasNoise && fp.audioNoise;
 
 /** O sino não espera a notificação: com o app fechado na hora, ela ainda não saiu. */
 export const isDue = (r: Reminder, now = new Date()) => r.notified || new Date(r.againAt ?? r.at) <= now;

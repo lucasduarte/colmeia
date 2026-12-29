@@ -6,14 +6,15 @@ import { ColorField } from '../ColorField';
 import { EcoDialog, EcoTag } from '../Eco';
 import { HideButton } from '../Hide';
 import { KitBar, KitDialog } from '../Kits';
-import { gap, hourStyle, lang, list, locale, plural, split, stop, t } from '../lang';
+import { gap, hourStyle, lang, list, locale, plural, sentences, split, stop, t } from '../lang';
 import { engineFor } from '../engine';
-import { few, isDue, marked, NO_FILTER, visible } from '../profiles';
+import { draw, IdentityFields, LocationFields } from '../FingerprintFields';
+import { few, FINGERPRINT, isDue, marked, NO_FILTER, ownSignature, toCreate, unfinished, visible } from '../profiles';
 import { rich } from '../rich';
 import { LocalTag } from '../Local';
 import { call, useApp } from '../store';
-import type { Group, Profile, Proxy, Status } from '../types';
-import { ago, Button, Confirm, Dialog, Empty, engineName, Field, IconButton, Keep, NumberInput, PickAll, Unread } from '../ui';
+import type { Fingerprint, Group, NewIdentity, Profile, Proxy, Status } from '../types';
+import { ago, Button, Confirm, Dialog, Empty, engineName, Field, IconButton, Keep, NumberInput, PickAll, Unread, useLeave } from '../ui';
 import { saveBackup } from './Backup';
 import { ProfileEditor } from './ProfileEditor';
 
@@ -262,37 +263,60 @@ function ReminderDialog({ profile, onClose }: { profile: Profile; onClose: () =>
   );
 }
 
+const NEW_TABS = { Geral: t('Geral'), Localização: t('Localização'), Identidade: t('Identidade') } as const;
+
 function NewProfiles({ group, onClose }: { group: string | null; onClose: () => void }) {
-  const { data, attempt } = useApp();
+  const { data, attempt, notify } = useApp();
   const [f, set] = useState({ name: '', count: 1, engineId: '', proxyId: '', groupId: group ?? '', url: '', color: '' });
+  const [tab, setTab] = useState<keyof typeof NEW_TABS>('Geral');
+  const [how, setHow] = useState<NewIdentity>('auto');
+  const [fp, setAll] = useState(FINGERPRINT);
+  const setFp = (x: Partial<Fingerprint>) => setAll((now) => ({ ...now, ...x }));
   const [busy, setBusy] = useState(false);
   const many = f.count > 1;
-  const standard = engineFor(data, null);
+  const standard = engineFor(data, null), engine = engineFor(data, f.engineId || null), firefox = engine?.kind === 'firefox';
+  const fingerprint = toCreate(how, fp);
+  const [close, leaving] = useLeave(how !== 'auto' || JSON.stringify(fingerprint) !== JSON.stringify(FINGERPRINT), t('O perfil ainda não foi criado.'), onClose);
+  // A primeira vez começa por um sorteio, para a pessoa ver uma identidade pronta em vez de campos vazios.
+  const choose = (to: NewIdentity) => attempt(async () => { if (to === 'given' && !fp.seed) { const drawn = await draw(fp); setFp(drawn); } setHow(to); });
+  // Também na aba do lugar, que acompanha o proxy. Lá, sem ele, os campos caem ao lado da opção errada.
+  const proxy = <Field label={t('Proxy')} hint={many ? t('Para dar um proxy a cada perfil, crie sem proxy e use Mais… > Proxies… com eles selecionados.') : undefined}><select value={f.proxyId} onChange={(e) => set({ ...f, proxyId: e.target.value })}><option value="">{t('Sem proxy')}</option>{data.proxies.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>;
   const create = async () => {
+    const left = unfinished({ reminder: null, fingerprint }, '');
+    if (left) { setTab('Localização'); return notify(false, left[1]); }
     setBusy(true);
     const template = {
       name: f.name, color: f.color, engineId: f.engineId || null, proxyId: f.proxyId || null, groupId: f.groupId || null,
-      startUrls: f.url.trim() ? [f.url.trim()] : [], fingerprint: { canvasNoise: true, audioNoise: true },
+      startUrls: f.url.trim() ? [f.url.trim()] : [], fingerprint,
     };
-    const ok = await attempt(() => call('create_profiles', { template, count: f.count }), many ? plural(f.count, 'perfil criado', 'perfis criados') : t('Perfil criado'));
+    const ok = await attempt(() => call('create_profiles', { template, count: f.count, identity: how }), many ? plural(f.count, 'perfil criado', 'perfis criados') : t('Perfil criado'));
     setBusy(false);
     if (ok) onClose();
   };
   return (
-    <Dialog title={t('Novo perfil')} onClose={() => !busy && onClose()} footer={<><Button disabled={busy} onClick={onClose}>{t('Cancelar')}</Button><Button kind="primary" disabled={busy} onClick={create}>{busy ? t('Criando') : many ? plural(f.count, 'Criar {n} perfil', 'Criar {n} perfis') : t('Criar perfil')}</Button></>}>
+    <Dialog size="wide" title={t('Novo perfil')} onClose={() => !busy && close()} footer={<><Button disabled={busy} onClick={close}>{t('Cancelar')}</Button><Button kind="primary" disabled={busy} onClick={create}>{busy ? t('Criando') : many ? plural(f.count, 'Criar {n} perfil', 'Criar {n} perfis') : t('Criar perfil')}</Button></>}>
+      <div className="tabs" role="tablist">{(Object.keys(NEW_TABS) as (keyof typeof NEW_TABS)[]).map((k) => <button key={k} type="button" role="tab" aria-selected={k === tab} onClick={() => setTab(k)}>{NEW_TABS[k]}</button>)}</div>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!busy) create(); }}>
-      <div className="cols">
+      {tab === 'Geral' && <><div className="cols">
         <Field label={t('Nome')} hint={many ? list([1, '2…'].map((n) => `${f.name || t('Perfil')} ${n}`)) : undefined}><input autoFocus value={f.name} placeholder={t('Perfil')} onChange={(e) => set({ ...f, name: e.target.value })} /></Field>
         <Field label={t('Quantidade')}><NumberInput whole min={1} max={500} value={f.count} onChange={(count) => set({ ...f, count })} /></Field>
         <Field label={t('Motor')}><select value={f.engineId} onChange={(e) => set({ ...f, engineId: e.target.value })}><option value="">{standard ? t('Padrão ({engine})', { engine: engineName(standard) }) : t('Padrão')}</option>{data.engines.map((x) => <option key={x.id} value={x.id}>{engineName(x)}</option>)}</select></Field>
         <Field label={t('Grupo')}><select value={f.groupId} onChange={(e) => set({ ...f, groupId: e.target.value })}><option value="">{t('Sem grupo')}</option>{data.groups.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
-        <Field label={t('Proxy')} hint={many ? t('Para dar um proxy a cada perfil, crie sem proxy e use Mais… > Proxies… com eles selecionados.') : undefined}><select value={f.proxyId} onChange={(e) => set({ ...f, proxyId: e.target.value })}><option value="">{t('Sem proxy')}</option>{data.proxies.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+        {proxy}
         <Field label={t('Página inicial')} hint={t('Abre na primeira vez. Depois, o perfil continua nas abas em que parou.')}><input value={f.url} placeholder={t('site.com')} onChange={(e) => set({ ...f, url: e.target.value })} /></Field>
       </div>
       <ColorField auto={many ? t('Automática: uma diferente para cada um') : t('Automática: diferente das outras')} value={f.color} onChange={(color) => set({ ...f, color })} />
-      <p className="note">{t('Cada perfil recebe uma identidade própria. Fuso, idioma e localização acompanham o proxy.')}</p>
+      <p className="note">{t('Sem mexer nas outras abas, cada perfil recebe uma identidade própria (fingerprint), e fuso, idioma e localização acompanham o proxy.')}</p></>}
+      {tab === 'Localização' && <div className="cols">{proxy}<LocationFields fp={fp} setFp={setFp} /></div>}
+      {tab === 'Identidade' && <>
+        <Field label={t('Identidade')} hint={how === 'given' ? undefined : firefox ? t('No Firefox, só os núcleos mudam.') : how === 'random' ? t('Cada perfil recebe núcleos, memória, assinatura de imagem e áudio e placa de vídeo sorteados. A placa é da mesma marca da deste computador, se for NVIDIA, AMD ou Intel. De outra marca, fica a real.') : t('Cada perfil recebe núcleos, memória e assinatura de imagem e áudio sorteados. A placa de vídeo é a deste computador.')}>
+          <select value={how} onChange={(e) => choose(e.target.value as NewIdentity)}><option value="auto">{t('Automática')}</option><option value="random">{t('Toda aleatória')}</option><option value="given">{t('Definir agora')}</option></select>
+        </Field>
+        {how === 'given' && <IdentityFields fp={fp} setFp={setFp} engine={engine} many={many} note={many ? sentences(t('Todos os perfis ficam com estes valores.'), ownSignature(fp, firefox) && t('Só a assinatura de imagem e áudio é própria de cada um.')) : undefined} />}
+      </>}
       <button type="submit" hidden />
       </form>
+      {leaving}
     </Dialog>
   );
 }

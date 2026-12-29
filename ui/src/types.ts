@@ -2,6 +2,9 @@ import type { Lang } from './lang';
 
 export type Source = 'proxy' | 'system' | 'custom';
 
+/** De onde sai a identidade de um perfil novo: sorteada menos a placa de vídeo, toda sorteada ou a que está na tela. */
+export type NewIdentity = 'auto' | 'random' | 'given';
+
 export interface Fingerprint {
   seed: number;
   userAgent: string | null;

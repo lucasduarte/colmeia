@@ -455,6 +455,10 @@ impl App {
     // Perfis -----------------------------------------------------------------
 
     pub fn create_profiles(&self, template: Profile, count: usize) -> Result<Vec<Profile>> {
+        self.create_profiles_with(template, count, NewIdentity::Auto)
+    }
+
+    pub fn create_profiles_with(&self, template: Profile, count: usize, identity: NewIdentity) -> Result<Vec<Profile>> {
         ensure!((1..=500).contains(&count), "crie entre 1 e 500 perfis por vez");
         check(&Profile { name: "x".into(), ..template.clone() })?;
         if !template.color.trim().is_empty() {
@@ -481,12 +485,16 @@ impl App {
                 number += 1;
                 format!("{base} {}", number - 1)
             };
-            // Cada perfil recebe semente e hardware próprios; o resto vem do modelo.
-            let r = fingerprint::random();
-            let mut fp = template.fingerprint.clone();
-            fp.seed = r.seed;
-            if count > 1 || fp.cpu_cores.is_none() {
-                (fp.cpu_cores, fp.memory_gb) = (r.cpu_cores, r.memory_gb);
+            let mut fp = fingerprint::renewed(&template.fingerprint);
+            if identity != NewIdentity::Random {
+                let new = std::mem::replace(&mut fp, template.fingerprint.clone());
+                // Com a mesma semente, dois perfis mostrariam a mesma assinatura de imagem e áudio.
+                if identity == NewIdentity::Auto || count > 1 || fp.seed == 0 {
+                    fp.seed = new.seed;
+                }
+                if identity == NewIdentity::Auto && (count > 1 || fp.cpu_cores.is_none()) {
+                    (fp.cpu_cores, fp.memory_gb) = (new.cpu_cores, new.memory_gb);
+                }
             }
             let avatar = avatar::fresh(&looks);
             looks.insert(avatar::look(avatar));
@@ -2202,6 +2210,35 @@ mod tests {
         // Nem vira erro na tela o que saiu com a fila de testes no meio.
         app.check_queued("px").await.unwrap();
         assert!(app.store.proxies().unwrap().is_empty());
+    }
+
+    #[test]
+    fn o_perfil_ja_nasce_com_a_identidade_escolhida() {
+        let (_dir, app) = app();
+        let mine = Fingerprint {
+            seed: 77, cpu_cores: None, memory_gb: Some(4), webgl_vendor: Some("Fabricante".into()), webgl_renderer: Some("Placa".into()), canvas_noise: false, user_agent: Some("meu agente".into()),
+            timezone_source: Source::Custom, timezone: Some("Asia/Tokyo".into()), webrtc: WebRtc::Disabled, ..Default::default()
+        };
+        let make = |fingerprint: &Fingerprint, count, identity| -> Vec<Fingerprint> {
+            app.create_profiles_with(Profile { fingerprint: fingerprint.clone(), ..Default::default() }, count, identity).unwrap().into_iter().map(|p| p.fingerprint).collect()
+        };
+        // O que a pessoa viu na janela é o que fica guardado, inclusive o "Real" dos núcleos.
+        assert_eq!(make(&mine, 1, NewIdentity::Given), std::slice::from_ref(&mine));
+        assert_eq!(app.store.profiles().unwrap()[0].fingerprint, mine);
+        // Em vários de uma vez, só a semente muda.
+        let many = make(&mine, 3, NewIdentity::Given);
+        assert_eq!(many.iter().map(|f| f.seed).chain([mine.seed]).collect::<HashSet<_>>().len(), 4);
+        assert!(many.iter().all(|f| Fingerprint { seed: mine.seed, ..f.clone() } == mine));
+        assert_ne!(make(&Fingerprint { seed: 0, ..mine.clone() }, 1, NewIdentity::Given)[0].seed, 0);
+
+        // As outras duas sorteiam o computador, e o lugar continua o escolhido.
+        for (identity, count) in [(NewIdentity::Auto, 1), (NewIdentity::Auto, 2), (NewIdentity::Random, 1), (NewIdentity::Random, 2)] {
+            for f in make(&mine, count, identity) {
+                assert!(f.seed != mine.seed && f.cpu_cores.is_some() && f.memory_gb.is_some(), "{identity:?}");
+                assert_eq!((f.timezone.as_deref(), f.webrtc, f.user_agent.as_deref()), (Some("Asia/Tokyo"), WebRtc::Disabled, Some("meu agente")), "{identity:?}");
+                assert_eq!((f.webgl_renderer.as_deref() == Some("Placa"), f.canvas_noise), (identity == NewIdentity::Auto, identity == NewIdentity::Random), "{identity:?}");
+            }
+        }
     }
 
     #[tokio::test]

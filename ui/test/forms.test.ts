@@ -4,9 +4,9 @@ import { engineFor } from '../src/engine.ts';
 import { hasExtension } from '../src/extension.ts';
 import { LANGS, setLang, type Lang } from '../src/lang.ts';
 import { kept, nudge, read as readNumber, readDegrees, shown, typed, type Limits } from '../src/number.ts';
-import { backupText, few, firstToRecord, isDue, marked, NO_FILTER, recordable, unfinished, visible } from '../src/profiles.ts';
+import { backupText, few, FINGERPRINT, firstToRecord, isDue, marked, NO_FILTER, ownSignature, recordable, toCreate, unfinished, visible } from '../src/profiles.ts';
 import { removable } from '../src/proxies.ts';
-import type { Data, Extension, Profile, Reminder, When } from '../src/types.ts';
+import type { Data, Extension, Fingerprint, NewIdentity, Profile, Reminder, When } from '../src/types.ts';
 import { describe, staysOn, turned } from '../src/when.ts';
 import { zoneExists, zoneLost, zoneName } from '../src/zone.ts';
 import { read, variants } from './keys.ts';
@@ -31,6 +31,31 @@ test('dos proxies marcados, só os que nenhum perfil usa são apagados', () => {
   assert.deepEqual(split([use('Ana', 'b'), use('Bia', 'c', '2026-01-01'), use('Caio', 'b'), use('Davi', null), use('Eva', 'outro')]), [['a', 'd'], [['b', 'Ana', 'Caio'], ['c', 'Bia (na lixeira)']]]);
   assert.deepEqual([split([]), split(proxies.map((p) => use(p.name, p.id)))[0]], [[['a', 'b', 'c', 'd'], []], []]);
   assert.deepEqual([5, 6, 8].map((n) => few(Array.from({ length: n }, (_, i) => `${i}`))), ['0, 1, 2, 3, 4', '0, 1, 2, 3, 4 e mais 1', '0, 1, 2, 3, 4 e mais 3']);
+});
+
+test('o perfil novo leva só o que foi escolhido na janela', () => {
+  const place = { timezoneSource: 'custom', timezone: 'America/Sao_Paulo', languageSource: 'system', languages: ['pt-BR'], geoSource: 'custom', latitude: -23.5, longitude: -46.6, webrtc: 'disabled' } as const;
+  const fp: Fingerprint = { ...place, languages: [...place.languages], timezone: ' america/sao_paulo ', seed: 77, userAgent: 'meu', cpuCores: 6, memoryGb: null, webglVendor: 'Fabricante', webglRenderer: 'Placa', canvasNoise: false, audioNoise: false };
+  assert.deepEqual(toCreate('given', fp), { ...fp, ...place }, 'o que está na tela, com o fuso escrito como o navegador aceita');
+  // Quem definiu e voltou atrás não leva a placa nem o user agent que deixou nos campos.
+  for (const how of ['auto', 'random'] as const) assert.deepEqual(toCreate(how, fp), { ...FINGERPRINT, ...place }, how);
+  assert.deepEqual(toCreate('auto', FINGERPRINT), FINGERPRINT);
+  const kinds: Record<NewIdentity, true> = { auto: true, random: true, given: true };
+  assert.deepEqual(Object.keys(kinds), /pub enum NewIdentity \{([^}]*)\}/.exec(read('crates/core/src/model.rs'))![1].match(/^    \w+(?=,)/gm)!.map((x) => x.trim().toLowerCase()));
+});
+
+// A janela dizia que cada um tinha a sua assinatura com as variações desligadas, quando os sites veem todos iguais.
+test('só promete uma assinatura própria quando ela chega aos sites', () => {
+  assert.ok(ownSignature(FINGERPRINT, false));
+  assert.ok(!ownSignature(FINGERPRINT, true), 'o Firefox não usa a assinatura');
+  for (const off of [{ canvasNoise: false }, { audioNoise: false }]) assert.ok(!ownSignature({ ...FINGERPRINT, ...off }, false), JSON.stringify(off));
+  assert.match(read('ui/src/pages/Profiles.tsx'), /ownSignature\(fp, firefox\) && t\('Só a assinatura/);
+});
+
+// Sem o proxy antes, o fuso digitado aparecia ao lado da opção do idioma.
+test('cada opção do lugar fica ao lado do seu valor', () => {
+  assert.match(read('ui/src/pages/Profiles.tsx'), /<div className="cols">\{proxy\}<LocationFields /);
+  assert.match(read('ui/src/pages/ProfileEditor.tsx'), /<div className="cols">\s*<Field label=\{t\('Proxy'\)\}(?:(?!<Field)[^])*?<\/Field>\s*<LocationFields /);
 });
 
 // "-23,5" virava -235 ou zero, e o perfil dizia estar em outro lugar do mundo.
