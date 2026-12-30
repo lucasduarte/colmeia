@@ -408,7 +408,8 @@ async fn navegador_fechado_no_meio() {
     let id = e.app.create_profiles(profile(&motor(), "Some"), 1).unwrap().remove(0).id;
     let s = script(&e.app, "longo", json!([{"type": "goto", "url": format!("http://127.0.0.1:{}/", e.port)}, {"type": "wait", "minMs": 600_000, "maxMs": 600_000}]));
     e.app.run_script(&s.id, RunOptions { profile_ids: vec![id.clone()], ..Default::default() }, RunBy::Assistant).unwrap();
-    while e.app.session(&id).is_none_or(|s| s.pages().iter().all(|p| !p.url.contains("127.0.0.1"))) { tokio::time::sleep(Duration::from_millis(100)).await; }
+    // O endereço aparece antes de a página terminar de abrir, e fechar ali é outro erro: o do passo 1.
+    wait("o roteiro chegar na pausa", || e.app.runs()[0].profiles[0].step == "2").await;
     let began = Instant::now();
     e.app.close_many(std::slice::from_ref(&id)).await;
     let run = finished(&e.app).await;

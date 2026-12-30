@@ -654,6 +654,23 @@ impl Session {
         let _ = tokio::time::timeout(Duration::from_secs(2), work).await;
     }
 
+    /// O Edge também dá por página as caixas dele, como a de um pedido de permissão, e nem o endereço elas têm ao nascer. O que as
+    /// distingue é que só uma aba está numa janela do navegador.
+    async fn is_tab(&self, target: &str) -> bool {
+        if self.cdp.is_firefox() {
+            return true;
+        }
+        // Uma aba pode ser avisada um instante antes de entrar na janela.
+        for wait in [0, 100, 400] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            match self.cdp.call("Browser.getWindowForTarget", json!({"targetId": target}), None).await {
+                Err(e) if format!("{e:#}").contains("window not found") => {}
+                _ => return true,
+            }
+        }
+        false
+    }
+
     /// Fecha uma aba sem levar o fuso das que dividem o processo com ela.
     pub async fn close_tab(&self, page: &Page) -> Result<()> {
         self.zone.pass(&page.session_id);
@@ -1503,7 +1520,7 @@ fn handle(s: &Arc<Session>, resolved: &Arc<Resolved>, ev: CdpEvent) {
                 let worker = kind.contains("worker");
                 let limit = if worker || matches!(kind.as_str(), "page" | "iframe") { s.eco_at(&parent).0 } else { 0 };
                 let begun = s.eco.begin(&s.cdp, &sid, worker, limit);
-                let _ = resolved.apply(&s.cdp, &sid, &kind, fresh, auto_attach(false)).await;
+                let (_, tab) = tokio::join!(resolved.apply(&s.cdp, &sid, &kind, fresh, auto_attach(false)), async { kind == "page" && s.is_tab(&target).await });
                 let by_page = opener.is_some();
                 {
                     // Fica preso até ela entrar na lista: se fechasse neste instante, não sairia mais.
@@ -1511,7 +1528,7 @@ fn handle(s: &Arc<Session>, resolved: &Arc<Resolved>, ev: CdpEvent) {
                     match kind.as_str() {
                         _ if !attached.contains(&sid) => return,
                         // Só entra depois de preparada: ninguém navega antes da identidade valer.
-                        "page" if !url.starts_with("devtools://") && !url.ends_with(sound::PAGE) => {
+                        "page" if tab && !url.starts_with("devtools://") && !url.ends_with(sound::PAGE) => {
                             s.pages.lock().unwrap().push(Page { target_id: target.clone(), session_id: sid.clone(), url, title, opener, wanted: None, private, own_eco: None, eco: 0, resting: false, muted: false });
                         }
                         "iframe" => s.frames.lock().unwrap().push(Frame { id: target.clone(), session: sid.clone(), parent: parent.clone() }),
@@ -1532,6 +1549,8 @@ fn handle(s: &Arc<Session>, resolved: &Arc<Resolved>, ev: CdpEvent) {
                 *s.opening.lock().unwrap() = None;
                 let _ = s.events.send(PageEvent::Created { target, by_page, born });
                 s.sound_changed();
+                // No Firefox, uma aba descarregada volta com o mesmo código, e ninguém ainda pediu nada a esta.
+                s.settled.lock().await.held.retain(|h| *h != sid);
                 let _ = s.settle().await;
             });
         }
@@ -2606,6 +2625,30 @@ mod tests {
         cookies::write(&file, &[json!({"name": "lembrado", "value": "1", "domain": "x.com", "expires": 2e9}), json!({"name": "da-sessao", "value": "2", "domain": "x.com"})]).unwrap();
         assert_eq!(open((true, true)).await, (vec![sent("clearCookies", &[]), sent("setCookies", &["lembrado", "da-sessao"])], 0));
         assert_eq!(open((false, false)).await, (vec![sent("setCookies", &["da-sessao"])], 0), "os outros ele mesmo lembra");
+    }
+
+    /// Tida por aba, a caixa do Edge em que um site pede permissão abria uma em branco nas outras janelas em sincronia, e o pedido
+    /// delas caía. Uma aba que só entra na janela um instante depois de nascer continua sendo uma.
+    #[tokio::test]
+    async fn a_caixa_de_um_pedido_nao_e_uma_aba() {
+        let temp = Temp::new();
+        let mut early = 0;
+        let (_browser, cdp, _events) = crate::cdp::fake::open(move |ask| {
+            let of = |id: &str| ask["method"] == "Browser.getWindowForTarget" && ask["params"]["targetId"] == id;
+            early += usize::from(of("atrasada"));
+            Some(if of("caixa") || of("atrasada") && early == 1 { json!({"erro": "Browser window not found"}) } else { json!({"windowId": 1}) })
+        }).await;
+        let (s, _exit) = fake::session(cdp, &temp.0, vec![]);
+        let mut told = s.events.subscribe();
+        for id in ["caixa", "atrasada", "aba"] {
+            let params = json!({"sessionId": id, "waitingForDebugger": true, "targetInfo": {"type": "page", "targetId": id, "url": "", "title": ""}});
+            handle(&s, &Default::default(), CdpEvent { method: "Target.attachedToTarget".into(), params, session: None });
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(s.pages().iter().map(|p| p.target_id.as_str()).collect::<Vec<_>>(), ["aba", "atrasada"]);
+        handle(&s, &Default::default(), CdpEvent { method: "Target.detachedFromTarget".into(), params: json!({"sessionId": "caixa"}), session: None });
+        while let Ok(e) = told.try_recv() { assert!(!matches!(&e, PageEvent::Created { target, .. } | PageEvent::Closed { target, .. } if target == "caixa"), "avisou da caixa"); }
+        assert_eq!(s.pages().len(), 2);
     }
 
     /// Com o pendrive dela desligado, o perfil não abria.

@@ -20,6 +20,43 @@ async (send, profile) => {
   /** Os que o Firefox guarda por site de terceiros ficam de fora: em outro navegador eles tomariam o lugar dos principais. */
   const ours = () => Services.cookies.cookies.filter(({ isPartitioned, originAttributes: o }) => (!o.partitionKey || isPartitioned) && !o.userContextId && !o.privateBrowsingId);
 
+  const isKept = (b) => Object.hasOwn(b, 'docShellIsActive');
+  const keep = (b, on) => {
+    const { gBrowser } = b.ownerDocument.defaultView;
+    // A troca de abas espera que a aba que saiu pare de desenhar, menos as desta lista.
+    const spared = gBrowser._printPreviewBrowsers;
+    if (on) {
+      // Ninguém tira da lista a aba que fechou nem a que foi descarregada. Sem página, uma delas faria a troca falhar, e a de antes
+      // continuaria na tela.
+      if (!Object.hasOwn(spared, Symbol.iterator)) {
+        spared[Symbol.iterator] = function* () {
+          for (const x of this.values()) {
+            const tab = gBrowser.getTabForBrowser(x);
+            if (tab?.linkedPanel) yield x;
+            else if (!tab) this.delete(x);
+          }
+        };
+      }
+      spared.add(b);
+      gBrowser._switcher?.activateBrowserForPrintPreview(b);
+      Object.defineProperty(b, 'docShellIsActive', {
+        configurable: true,
+        get: () => true,
+        set() {
+          if (!b.browsingContext) return;
+          b.browsingContext.isActive = true;
+          // Nas páginas internas, uma propriedade chama a outra sem parar.
+          if (b.isRemoteBrowser) b.renderLayers = true;
+        },
+      });
+      b.docShellIsActive = true;
+    } else if (isKept(b)) {
+      delete b.docShellIsActive;
+      spared.delete(b);
+      b.docShellIsActive = gBrowser.shouldActivateDocShell(b);
+    }
+  };
+
   window.colmeia = {
     /** O comando do protocolo tomaria a tela da pessoa e esperaria a aba anterior parar, o que uma aba ativa não faz. */
     open(url, background) {
@@ -73,30 +110,11 @@ async (send, profile) => {
     awake(id, on) {
       const b = find(id);
       const win = b.ownerDocument.defaultView;
-      // A troca de abas espera que a aba que saiu pare de desenhar, menos as desta lista.
-      const spared = win.gBrowser._printPreviewBrowsers;
-      if (on) {
-        spared.add(b);
-        win.gBrowser._switcher?.activateBrowserForPrintPreview(b);
-        Object.defineProperty(b, 'docShellIsActive', {
-          configurable: true,
-          get: () => true,
-          set() {
-            b.browsingContext.isActive = true;
-            // Nas páginas internas, uma propriedade chama a outra sem parar.
-            if (b.isRemoteBrowser) b.renderLayers = true;
-          },
-        });
-        b.docShellIsActive = true;
-        if (win.gBrowser.selectedBrowser !== b) return;
-        if (!Services.focus.activeWindow) Services.focus.activeWindow = win;
-        // A barra de endereço começa com o cursor. Só quem já digitou algo nela não pode perdê-lo.
-        if (win.gBrowser.userTypedValue === null) b.focus();
-      } else if (Object.hasOwn(b, 'docShellIsActive')) {
-        delete b.docShellIsActive;
-        spared.delete(b);
-        b.docShellIsActive = win.gBrowser.shouldActivateDocShell(b);
-      }
+      keep(b, on);
+      if (!on || win.gBrowser.selectedBrowser !== b) return;
+      if (!Services.focus.activeWindow) Services.focus.activeWindow = win;
+      // A barra de endereço começa com o cursor. Só quem já digitou algo nela não pode perdê-lo.
+      if (win.gBrowser.userTypedValue === null) b.focus();
     },
     answer(id, accept) {
       const { ui } = asking(find(id)).at(-1)?.Dialog ?? {};
@@ -171,6 +189,16 @@ async (send, profile) => {
     }
   };
   gBrowser.browsers.forEach(watch);
+  // Ao mudar de janela, a página troca de <browser> com a aba que a recebe, e o que valia para ela tem de ir junto. A janela nova
+  // ainda não tem este agente, e por isso cada uma cuida dos dois lados.
+  const were = new WeakMap();
+  const sides = ({ originalTarget: b, detail: other }) => [[b, other], [other, b]];
+  window.addEventListener('SwapDocShells', (e) => { for (const [b] of sides(e)) were.set(b, isKept(b)); }, true);
+  window.addEventListener('EndSwapDocShells', (e) => {
+    for (const [b, other] of sides(e)) if (isKept(b) !== !!were.get(other)) keep(b, !isKept(b));
+  }, true);
+  // Para o app, a aba descarregada fechou, e outra nasce quando ela volta: a que ele não quer mais ativa voltaria ativa.
+  gBrowser.tabContainer.addEventListener('TabBrowserDiscarded', (e) => keep(e.target.linkedBrowser, false));
   gBrowser.tabContainer.addEventListener('TabOpen', (e) => watch(e.target.linkedBrowser));
   // A barra de endereço ficaria listrada, como a de um navegador em teste.
   gRemoteControl.updateVisualCue = () => {};

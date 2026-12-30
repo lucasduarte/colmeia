@@ -36,8 +36,9 @@ that nobody finds out the hard way.
 - **With the processor at its limit, a tab that the browser opens by itself can start with the computer's fingerprint**:
   with Ctrl+click, through an extension, or when reopening a closed one, and only if the site answers within a few
   milliseconds. Tabs opened by the app, ordinary links and navigation do not have this. It was measured with every core
-  busy. An extension that opens a page each time the browser starts can see the computer's fingerprint even without that,
-  because the page is born before the app takes over the tabs.
+  busy, and with the browser at low priority (about 1 tab in 1,600 in Edge). At normal priority and with cores to spare,
+  it did not happen in 4,920 tabs. An extension that opens a page each time the browser starts can see the computer's
+  fingerprint even without that, because the page is born before the app takes over the tabs.
 - **The time zone can still slip for a few milliseconds** in the Chromium engines, when tabs share a process: those opened
   by one another on the same site, or those with the same frames (ads, videos). If the one behind closes or changes site by
   itself, the other sees the computer's time zone until the app puts the profile's back (3 to 15 ms, measured). Closing or
@@ -72,8 +73,9 @@ that nobody finds out the hard way.
   are repeated too. The button is found by name or, in another language, by its place; if the other window does not have
   it, nothing is clicked there. Copy, cut and paste from the menu stay in the main window only, and the pasted text reaches
   the others.
-- Left out: the three-dot menu, the account, the bookmarks, the tab strip and, in Firefox, everything except back, forward
-  and reload.
+- Left out: the three-dot menu, the account, the bookmarks and the tab strip. Of the browser's own buttons and menus, a
+  Firefox window follows only back, forward and reload. When Firefox is the main window, clicks on its own buttons, menus
+  and extensions are not repeated in the others. What you do on the pages is repeated in both cases.
 - **Going back or forward with the keyboard** is repeated only when it leads to another address you typed. To take every
   window back, use the browser's buttons or the page's right-click menu.
 - A tab opened by a link and closed in the main window closes by itself in the others in about 10 seconds. If it is a
@@ -88,6 +90,8 @@ that nobody finds out the hard way.
 - **Components with a closed DOM of their own are left out** of scripts and the recorder. Frames (`iframe`), even from other
   sites, and open components work. In Firefox, a click can miss inside a frame from another site that the page shows
   smaller or larger than its real size.
+- **In Firefox, "Run JavaScript" opens only one tab by itself.** From the second `window.open` on, the browser blocks it
+  until something on the page is clicked. Use "Open tab" or click the link instead.
 - **"Ask the AI" works only with Claude Code**, version 2.1.295 or later. It was tested with the real program, version
   2.1.301, talking to a stand-in for Anthropic's service, and not with a real subscription, so how well each model does a
   task was not measured.

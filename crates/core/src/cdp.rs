@@ -255,7 +255,7 @@ pub(crate) mod fake {
         said: mpsc::UnboundedSender<Value>,
     }
 
-    /// `answer` dá na hora o resultado de um pedido. Com `None`, quem responde é o teste, ou ninguém.
+    /// `answer` dá na hora o resultado de um pedido, ou `{"erro": "o motivo"}`. Com `None`, quem responde é o teste, ou ninguém.
     pub async fn open(mut answer: impl FnMut(&Value) -> Option<Value> + Send + 'static) -> (Browser, Arc<Cdp>, mpsc::UnboundedReceiver<CdpEvent>) {
         let door = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         door.set_nonblocking(true).unwrap();
@@ -272,7 +272,7 @@ pub(crate) mod fake {
                         came = ws.next() => match came {
                             Some(Ok(Message::Text(text))) => {
                                 let ask: Value = serde_json::from_str(&text).unwrap();
-                                let reply = answer(&ask).map(|r| json!({"id": ask["id"], "result": r}));
+                                let reply = answer(&ask).map(|r| if r["erro"].is_string() { json!({"id": ask["id"], "error": {"message": r["erro"]}}) } else { json!({"id": ask["id"], "result": r}) });
                                 let _ = heard.send(ask);
                                 reply
                             }

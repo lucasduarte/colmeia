@@ -678,6 +678,126 @@ async fn recortar_nas_outras_so_apaga() {
     e.app.close_all().await;
 }
 
+/// Fechada, uma aba mantida ativa ficava na lista das que o Firefox não põe para dormir. Na troca seguinte ele tropeçava nela, e a
+/// página de antes continuava na tela.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn troca_de_aba_depois_de_fechar_uma_ativa() {
+    let e = env().await;
+    let url = |p: &str| format!("http://127.0.0.1:{}/item/{p}", e.port);
+    let p = Profile { start_urls: ["a", "b", "c", "d"].map(url).to_vec(), keep_alive: true, ..profile(&motor(), "Ativas") };
+    let p = e.app.create_profiles(p, 1).unwrap().remove(0);
+    let s = e.app.open(&p.id, OpenWith::default()).await.unwrap();
+    for x in ["a", "b", "c", "d"] { tab(&s, &format!("/item/{x}")).await; }
+    let show = async |x: &str| {
+        let page = tab(&s, &format!("/item/{x}")).await;
+        // O Firefox desfaz o que prepara para trocar de aba um instante depois de cada troca, e na próxima começa do zero.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        e.app.show_page(&p.id, &page.target_id).await.unwrap();
+        until(&s, &format!("location.pathname==='/item/{x}'")).await;
+    };
+    show("b").await;
+    // Uma que está na frente e uma que está atrás.
+    s.close_tab(&tab(&s, "/item/b").await).await.unwrap();
+    show("a").await;
+    show("d").await;
+    s.close_tab(&tab(&s, "/item/c").await).await.unwrap();
+    show("a").await;
+    show("d").await;
+    e.app.close_all().await;
+}
+
+/// O mesmo com uma aba descarregada, que continua na barra mas sem página. E a que muda de janela, como faz a página Jogos, segue ativa
+/// na outra, sem que o site perceba.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn aba_ativa_descarregada_ou_em_outra_janela_firefox() {
+    let e = env().await;
+    let dir = e.dir.join("abas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({"manifest_version": 3, "name": "abas", "version": "1.0", "permissions": ["tabs"], "background": {"scripts": ["f.js"]}});
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    // Faz com a aba do fim do endereço o que a pessoa faria pelo menu dela ou arrastando.
+    std::fs::write(dir.join("f.js"), "chrome.tabs.onUpdated.addListener(async (id, info, from) => {
+        const [, what, x] = /(descarrega|volta|recarrega|junta)-(.)$/.exec(info.status === 'complete' ? from.url : '') ?? [];
+        const tab = what && (await chrome.tabs.query({})).find((t) => t.url.endsWith('/item/' + x));
+        if (what === 'descarrega') await chrome.tabs.discard(tab.id);
+        if (what === 'recarrega') { await chrome.tabs.discard(tab.id); await new Promise((r) => setTimeout(r, 700)); }
+        if (what === 'volta' || what === 'recarrega') await chrome.tabs.update(tab.id, { active: true });
+        if (what === 'junta') await chrome.tabs.move(tab.id, { windowId: from.windowId, index: -1 });
+    })").unwrap();
+    let extension = colmeia_core::extensions::install_from_path(&e.app.store, &dir).unwrap().id;
+    let url = |p: &str| format!("http://127.0.0.1:{}/item/{p}", e.port);
+    let p = Profile { start_urls: ["a", "b", "c", "d"].map(url).to_vec(), keep_alive: true, extension_ids: vec![extension], ..profile("firefox", "Ativas") };
+    let p = e.app.create_profiles(p, 1).unwrap().remove(0);
+    let s = e.app.open(&p.id, OpenWith::default()).await.unwrap();
+    for x in ["a", "b", "c", "d"] { tab(&s, &format!("/item/{x}")).await; }
+    let show = async |x: &str| {
+        let page = tab(&s, &format!("/item/{x}")).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        e.app.show_page(&p.id, &page.target_id).await.unwrap();
+        until(&s, &format!("location.pathname==='/item/{x}'")).await;
+    };
+    let ask = async |what: &str| drop(s.open_tab(&url(what), json!({"background": true})).await.unwrap());
+    let has = |x: &str| s.pages().iter().any(|p| p.url.ends_with(&format!("/item/{x}")));
+    let asleep = async |sid: &str| s.cdp.eval(sid, "[document.visibilityState, ...mudou].join()").await.unwrap();
+
+    show("d").await;
+    ask("descarrega-b").await;
+    wait("a aba descarregada", || !has("b")).await;
+    show("c").await;
+    show("d").await;
+    ask("volta-b").await;
+    wait("a aba de volta", || has("b")).await;
+    until(&s, "location.pathname==='/item/b'").await;
+    // O Firefox só põe uma aba para dormir um instante depois de sair dela.
+    let behind = async |x: &str| {
+        show("d").await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        s.cdp.eval(&tab(&s, &format!("/item/{x}")).await.session_id, "document.visibilityState").await.unwrap()
+    };
+    assert_eq!(behind("b").await, "visible", "a que voltou não segue ativa");
+    ask("recarrega-c").await;
+    until(&s, "location.pathname==='/item/c'").await;
+    assert_eq!(behind("c").await, "visible", "a que voltou logo não segue ativa");
+    // Descarregada enquanto a pessoa desliga o modo, ela não pode voltar ativa.
+    ask("descarrega-b").await;
+    wait("a aba descarregada de novo", || !has("b")).await;
+    let keep = |on: bool| e.app.patch_profiles(std::slice::from_ref(&p.id), json!({"keepAlive": on}).as_object().unwrap()).unwrap();
+    keep(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    ask("volta-b").await;
+    until(&s, "location.pathname==='/item/b'").await;
+    assert_eq!(behind("b").await, "hidden", "voltou ativa com o modo desligado");
+    keep(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(behind("b").await, "visible", "ligado de novo");
+
+    let sid = tab(&s, "/item/a").await.session_id;
+    s.cdp.eval(&sid, "window.mudou=[];document.addEventListener('visibilitychange',()=>mudou.push(document.visibilityState))").await.unwrap();
+    let window = async || s.cdp.call("Colmeia.window", json!({}), Some(&sid)).await.map(|w| w.as_str().unwrap().to_string());
+    let moved = async |from: String| loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if let Some(now) = window().await.ok().filter(|now| *now != from) { return now; }
+    };
+    let main = window().await.unwrap();
+    s.cdp.call("Colmeia.detach", json!({}), Some(&sid)).await.unwrap();
+    let own = tokio::time::timeout(Duration::from_secs(10), moved(main.clone())).await.expect("não mudou de janela");
+    layout::minimize(isize::from_str_radix(own.trim_start_matches("0x"), 16).unwrap());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(asleep(&sid).await, "visible", "na janela nova");
+    show("c").await;
+    show("d").await;
+    // Era a única da janela dela, que fecha.
+    ask("junta-a").await;
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), moved(own)).await.expect("não voltou"), main);
+    show("c").await;
+    show("a").await;
+    show("d").await;
+    assert_eq!(asleep(&sid).await, "visible", "de volta à primeira");
+    e.app.close_all().await;
+}
+
 /// A aba de um link, lida e fechada na principal, sai da conta nas outras: o que vem depois cai na aba certa. Uma janelinha que
 /// nas outras ainda não terminou continua aberta, e igualar as abas a fecha.
 #[tokio::test(flavor = "multi_thread")]
@@ -2793,8 +2913,15 @@ async fn aba_nova_nasce_com_a_identidade() {
     for turn in 0..2 {
         let url = |kind: &str| url(&format!("{kind}-{turn}"));
         s.cdp.call("Target.activateTarget", json!({"targetId": first.target_id}), None).await.unwrap();
-        let link = format!("void window.open('{}', '_blank', 'noopener')", url("link"));
-        s.cdp.call("Runtime.evaluate", json!({"expression": link, "userGesture": true}), Some(&first.session_id)).await.unwrap();
+        if motor() == "firefox" {
+            // Sem um clique de verdade no meio, ele barra a segunda aba que o código da página abre.
+            let link = format!("(document.getElementById('elo')??document.body.appendChild(Object.assign(document.createElement('a'),{{id:'elo',target:'_blank',rel:'noopener',textContent:'elo'}}))).href='{}'", url("link"));
+            js(&s, &link).await;
+            mouse(&s, "#elo").await;
+        } else {
+            let link = format!("void window.open('{}', '_blank', 'noopener')", url("link"));
+            s.cdp.call("Runtime.evaluate", json!({"expression": link, "userGesture": true}), Some(&first.session_id)).await.unwrap();
+        }
         s.open_tab(&url("app"), json!({})).await.unwrap();
         asked += 2;
         all_in(asked).await;
@@ -3261,6 +3388,13 @@ async fn extensions_on(s: &Session) -> usize {
 /// O que a extensão "Carteira" mostra ao clicar no ícone dela.
 const WALLET: &str = "<!doctype html><meta charset=utf-8><body style='width:280px;height:200px'><input id=senha placeholder=Senha><button id=entrar>Entrar</button><button id=painel>Painel</button><p id=diz></p><script src=p.js></script>";
 
+/// Com o Firefox na principal, o que se clica na barra e nos menus dele não é repetido: está nos limites publicados.
+fn has_bar() -> bool {
+    let it = motor() != "firefox";
+    if !it { println!("não se aplica ao Firefox"); }
+    it
+}
+
 /// Clica na barra da principal como a pessoa: o app só vê o ponto da tela. `leave`: os balões abertos se fecham antes.
 async fn click_bar(e: &Env, main: isize, class: &str, named: &str, leave: bool) {
     use colmeia_core::bar;
@@ -3311,6 +3445,7 @@ fn paths(s: &Session) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn cliques_na_barra_sao_repetidos() {
+    if !has_bar() { return; }
     use axum::{extract::Request, response::Html, Router};
     use colmeia_core::bar;
     let e = env().await;
@@ -3532,9 +3667,9 @@ async fn in_sync(count: usize, wallet: bool) -> (Env, Vec<String>, Vec<Arc<Sessi
     let e = env().await;
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let home = format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port());
-    // `/pede` só pede quando é recarregada.
+    // `/pede` só pede quando é recarregada. Pede o lugar: o Edge responde sozinho a um pedido de avisos, só com um sino na barra.
     let page = |req: Request| { let html = format!("<!doctype html><html lang=en><title>{0}</title><p>{0}</p><a id=elo href='{0}+'>elo</a>\
-        <script>if(location.pathname==='/pede'&&performance.getEntriesByType('navigation')[0].type==='reload')Notification.requestPermission().then(r=>window.resposta=r)</script>", req.uri().path()); async { Html(html) } };
+        <script>if(location.pathname==='/pede'&&performance.getEntriesByType('navigation')[0].type==='reload')navigator.geolocation.getCurrentPosition(()=>window.resposta='deixou',e=>window.resposta=e.message)</script>", req.uri().path()); async { Html(html) } };
     tokio::spawn(async move { axum::serve(l, Router::new().fallback(page)).await.unwrap() });
     if wallet {
         let dir = e.dir.join("Carteira");
@@ -3588,6 +3723,7 @@ async fn open_menu(s: &Session) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn voltar_pelo_teclado_depois_do_menu_da_pagina_ainda_vale() {
+    if !has_bar() { return; }
     use colmeia_core::bar;
     let (e, ids, s, home) = in_sync(2, false).await;
     for page in ["um", "dois"] {
@@ -3615,6 +3751,7 @@ async fn voltar_pelo_teclado_depois_do_menu_da_pagina_ainda_vale() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn pedido_de_permissao_depois_de_recarregar_espera_a_pessoa() {
+    if !has_bar() { return; }
     use colmeia_core::bar;
     let (e, ids, s, home) = in_sync(2, true).await;
     let w: Vec<isize> = s.iter().map(|x| x.window().unwrap()).collect();
@@ -3633,8 +3770,10 @@ async fn pedido_de_permissao_depois_de_recarregar_espera_a_pessoa() {
     e.app.follow_click(r.left + 60, r.bottom - 60, || {}).await.unwrap();
     wallets_are(&s, "o balão fechar nas duas", |n| n.iter().all(|n| n.is_empty())).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    for (i, x) in s.iter().enumerate() { assert_eq!(js(x, "[Notification.permission, window.resposta ?? 'sem resposta']").await, json!(["default", "sem resposta"]), "janela {i}"); }
+    for (i, x) in s.iter().enumerate() { assert_eq!(js(x, "navigator.permissions.query({name:'geolocation'}).then(p=>[p.state, window.resposta ?? 'sem resposta'])").await, json!(["prompt", "sem resposta"]), "janela {i}"); }
     assert!(asking(), "o pedido saiu da vista");
+    // O Edge conta a caixa do pedido como mais uma página, e ela abria uma aba em branco na outra janela.
+    for x in &s { assert_eq!(paths(x), ["pede"]); }
 }
 
 /// O balão de uma extensão que o app acompanha não se fecha com um clique fora. Uma janela que saía da sincronia com um aberto ficava
@@ -3642,6 +3781,7 @@ async fn pedido_de_permissao_depois_de_recarregar_espera_a_pessoa() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn janela_tirada_da_sincronia_solta_o_balao() {
+    if !has_bar() { return; }
     let (e, ids, s, _) = in_sync(3, true).await;
     click_extension(&e, s[0].window().unwrap(), "Carteira", true).await;
     wallets_are(&s, "o balão em cada janela", |n| n.iter().all(|n| n.len() == 1)).await;
@@ -3664,6 +3804,7 @@ async fn janela_tirada_da_sincronia_solta_o_balao() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn cliques_na_barra_com_janelas_diferentes() {
+    if !has_bar() { return; }
     use axum::{extract::Request, response::Html, Router};
     use colmeia_core::bar;
     let e = env().await;
@@ -3731,6 +3872,7 @@ async fn cliques_na_barra_com_janelas_diferentes() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "abre navegadores de verdade"]
 async fn cliques_na_barra_agem_na_aba_certa() {
+    if !has_bar() { return; }
     use axum::{extract::Request, response::Html, Router};
     use colmeia_core::bar;
     let e = env().await;
